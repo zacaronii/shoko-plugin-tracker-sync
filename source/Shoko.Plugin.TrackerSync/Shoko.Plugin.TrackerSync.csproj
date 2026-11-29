@@ -27,7 +27,9 @@
 
     <ItemGroup>
         <PackageReference Include="Shoko.Abstractions" Version="$(ShokoAbstractionsVersion)" ExcludeAssets="runtime" PrivateAssets="All" />
-        <PackageReference Include="Shoko.BuildTools.Targets" Version="0.8.0" PrivateAssets="All" ExcludeAssets="runtime" />
+        <PackageReference Include="Shoko.BuildTools.Targets" Version="0.8.1" PrivateAssets="All" ExcludeAssets="runtime" />
+        <!-- Compile-time checks for the configuration classes: reports the shapes Shoko's settings schema generator would refuse at startup. -->
+        <PackageReference Include="Shoko.BuildTools.Analyzers" Version="0.2.1" PrivateAssets="All" />
     </ItemGroup>
 
     <ItemGroup>
