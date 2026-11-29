@@ -152,5 +152,5 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             provider.GetRequiredService<ILogger<MalTokenRefresher>>()));
     }
 
-    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
+    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
 }

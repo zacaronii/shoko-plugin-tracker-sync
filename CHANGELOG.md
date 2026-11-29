@@ -1,0 +1,32 @@
+# Changelog
+
+## 0.4.0
+
+- **Second cours.** When Shoko links only the first AniList entry, an
+  episode of the second is found through the mapping file instead of being
+  dropped.
+- **Mapping file.** Target ranges with gaps, `|n` ratios and AniDB specials
+  (`anidb:N:S`) mapped to entries of their own are honoured; mismatched
+  ranges are still skipped.
+- **Never lowers anything.** One check in front of every send keeps
+  progress, the rewatch count, the status order and existing dates from
+  going backwards on both trackers.
+- **Completed** only once an anime has finished airing; progress never
+  exceeds the episode count.
+- **Mid-series start.** A user at 5 on the tracker who watches 6 gets 6.
+- **Rewatches** are told apart from a mark, unmark and mark again, and only
+  complete when every episode was watched again.
+- **Undo** puts the dates back too, and an undone change is not sent again
+  until something changes in Shoko.
+- **Restarts** no longer drop waiting or retrying watches; a missing mapping
+  file is retried instead of skipped.
+- **Connect** is bound to the browser that pressed it (nonce cookie). Press
+  Connect on the same address as the callback.
+- **MyAnimeList** tokens are refreshed daily in the background; a failed
+  refresh, or a refused AniList token, shows "Reconnect needed".
+- **AniList rate limit** 25 a minute by default, at most 30;
+  X-RateLimit-Remaining and Retry-After are honoured.
+- **New per-user options** on the Connect page: resume paused/dropped shows
+  (off: their status is left alone, which changes the old behaviour), make
+  new entries private (off, AniList only), and a never-sync list of series
+  with recent syncs to pick from.

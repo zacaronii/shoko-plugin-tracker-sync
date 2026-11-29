@@ -6,7 +6,7 @@ Web UI, or in a player that reports to Shoko, such as Jellyfin through
 Shokofin), the plugin updates that anime's progress and status on each
 tracker the user has connected.
 
-It never lowers progress and never touches scores. Every user connects their
+It never lowers anything and never touches scores. Every user connects their
 own accounts with a **Connect** button, and each tracker has its own on/off
 switch and its own dry run, which starts **on**.
 
@@ -15,30 +15,54 @@ switch and its own dry run, which starts **on**.
 The same rules apply to both trackers.
 
 - **Progress.** This is the run of watched regular episodes from episode 1
-  with no gap. Watching 1, 2 and 4 gives progress 2. Specials, credits,
-  trailers and other extras never count.
+  with no gap. Watching 1, 2 and 4 gives progress 2. The episodes the
+  tracker already counts count too, so a user at 5 on the tracker who
+  watches 6 gets 6. Progress never goes past the tracker's episode count.
+  Specials count only where the mapping file maps AniDB specials to an entry
+  of their own (an OVA, say); credits, trailers and other extras never count.
 - **Status.**
 
   | Before | After | AniList | MyAnimeList |
   |---|---|---|---|
   | no entry, or plan to watch | first watch | CURRENT | watching |
-  | paused or dropped | progress goes up | CURRENT | watching |
-  | any | last episode reached | COMPLETED | completed |
+  | paused or dropped | progress goes up | left alone (CURRENT with the option below) | left alone (watching with the option) |
+  | watching | last episode reached | COMPLETED | completed |
 
-  An anime with no known episode count (still airing) stays watching.
+  An anime still airing, or with no known episode count, stays watching.
 - **Dates.** The start date is filled from Shoko's first watch, and the
   completion date from the last one, but only when the entry has none.
 - **Never sent:**
-  - lower progress;
-  - scores, notes, tags or private flags;
+  - lower progress, a lower rewatch count or a status going backwards (one
+    check in front of every send guarantees it, whatever rule asked);
+  - a date over one the entry already has;
+  - scores, notes, tags, custom lists, hidden or private flags (except
+    "Make new entries private" below, on an entry the plugin adds);
   - changes to a completed entry, unless rewatches are on;
   - unwatches (except the undo below), imports, and favourite, tag or rating
     changes;
-  - anything watched before a tracker went live (below).
+  - anything watched before a tracker went live (below);
+  - series on the user's never-sync list (below).
 - **Rewatches** (off by default, one switch for both trackers). When this is
   on, watching episode 1 of a completed anime again starts a rewatch:
   REPEATING on AniList, "re-watching" (`is_rewatching`) on MyAnimeList.
-  Finishing it sets completed again and adds one to the rewatch count.
+  Rewatch progress is the gap-free run of episodes played again. Finishing
+  it, with every episode watched, sets completed again and adds one to the
+  rewatch count.
+
+  A rewatch is a play of an episode the plugin saw watched before, whose
+  play count went up since. Shoko's unwatch keeps the play count, so
+  marking, unmarking and marking again is not a rewatch. The plugin keeps
+  what it last saw of each episode in its state file; an episode it never
+  saw (watched before 0.4.0 and never synced since) is not taken for a
+  rewatch until it has seen it once.
+- **Per-user options** (Connect page, both trackers):
+
+  | Option | Default | |
+  |---|---|---|
+  | Sync rewatches | off | As above. |
+  | Resume paused/dropped shows when you watch more | off | Off leaves a paused or dropped entry's status alone; progress still goes up. |
+  | Make new entries private | off | AniList: an entry the plugin adds is private. MyAnimeList has no private flag. |
+  | Never sync these series | empty | AniDB IDs whose watches (and undos) are never sent. Add one from the Recent syncs list or by ID. |
 
 Marking a whole season watched sends one update per tracker. Events for a
 series are gathered for 15 seconds first (this is configurable).
@@ -79,8 +103,9 @@ watch caused, the plugin undoes that change on that tracker:
 
 - if the plugin created the list entry, the entry is **deleted** (AniList
   `DeleteMediaListEntry`, MyAnimeList `DELETE /v2/anime/{id}/my_list_status`);
-- otherwise the entry's **status, progress and rewatch count are put back**
-  to what they were just before the change. Dates the change filled in stay.
+- otherwise the entry's **status, progress, rewatch count and dates are put
+  back** to what they were just before the change. A date that was empty is
+  cleared again.
 
 "Soon" is the **undo window**, set per tracker on the Connect page: Off, 5,
 10 (the default), 30 or 60 minutes, counted from when the change was sent.
@@ -100,8 +125,18 @@ How it decides:
   before, and the log says why. In dry run, the log says what would be undone.
 - This is the only time the plugin lowers progress, and only back to the
   recorded state.
+- An undo sticks: the plugin does not send the undone change again (a player
+  reporting the episode again, a retry) until an episode of that series is
+  watched or unwatched in Shoko.
 - The sent changes are kept in memory for three hours. A Shoko restart
   forgets them, so an unwatch after a restart changes nothing.
+
+## What survives a restart
+
+The plugin keeps a small state file, `tracker-sync-state.json`, in its data
+folder: the jobs still waiting or waiting for a retry (so a restart does not
+drop a watch), what it last saw of each episode (for rewatches), and the
+undos that stick. It is written through a temporary file that replaces it.
 
 ## Finding the entry
 
@@ -118,10 +153,24 @@ fails, the plugin keeps using the copy it already has.
 - **MyAnimeList** uses the mapping file's `mal:` entries. Shoko has no
   MyAnimeList links.
 
-Only the entry that contains the watched episode is updated. A series with
-no mapping is logged and skipped.
+Only the entry that contains the watched episode is updated. When Shoko
+links only the first cour, an episode of the second is found through the
+mapping file. A series with no mapping is logged and skipped. If no mapping
+file could be had at all yet, the sync is retried, not skipped.
+
+The mapping file's v3 ranges are honoured: `x`, `x-y` and open `x-` ranges,
+target ranges with gaps (`1-6,8-13`: source 7 is target 8), and the `|n`
+ratio (one source episode is `n` target episodes; `|-n`, `n` source episodes
+are one target episode). A range whose two sides do not hold the same
+number of episodes is skipped, never guessed at.
 
 ## Setting it up
+
+**Behind a reverse proxy** (Shoko opened as `https://shoko.example.com`):
+start by setting **Callback base address** to that public address, in the
+Connect page's API clients box (step 4). The plugin then registers and sends
+`https://shoko.example.com/plugin/tracker-sync/callback`, not the address
+Shoko itself sees behind the proxy. Then go on with step 1.
 
 ### 1. The callback address
 
@@ -138,8 +187,10 @@ shows the exact address Shoko will send.
 
 If you open Shoko on more than one address, pick one, register it, and enter
 it as **Callback base address** in the plugin's settings (for example
-`http://192.168.1.10:8111`). The plugin then always sends that address,
-whichever one you opened Shoko on.
+`http://192.168.1.10:8111`). The plugin then always sends that address.
+Press Connect from a page opened on that same address: Connect is bound to
+the browser by a cookie, which only reaches the callback on the same host,
+so the Connect page refuses (and says where to go) on another one.
 
 ### 2. Register an AniList API client
 
@@ -162,8 +213,9 @@ AniList's **Settings → Apps**.
    sensible, and choose non-commercial.
 4. Save, then note the **Client ID** and **Client Secret**.
 
-MyAnimeList access tokens last about a month. The plugin refreshes them two
-days before they run out, so you connect once.
+MyAnimeList access tokens last about a month. The plugin refreshes every
+connected user's tokens about once a day in the background (and before a
+sync when they are close to running out), so you connect once.
 
 **If a site will not save a plain `http://` LAN address.** MyAnimeList
 accepts `http://localhost` redirect addresses. AniList documents no rule
@@ -222,8 +274,11 @@ switches.
 | MyAnimeList: enabled | off | Send this user's watches to MyAnimeList. Connecting turns it on. |
 | MyAnimeList: dry run | **on** | The same, for MyAnimeList. |
 | MyAnimeList access and refresh tokens, expiry | | Set by Connect and kept fresh by the plugin. The tokens are masked. |
-| MyAnimeList status | | Why the plugin disconnected MyAnimeList, if it did. |
+| AniList status, MyAnimeList status | | "Reconnect needed" and why, when the plugin disconnected a tracker. |
 | Sync rewatches | off | For both trackers, as above. |
+| Resume paused/dropped shows when you watch more | off | For both trackers. |
+| Make new entries private | off | AniList only. |
+| Never sync these series (AniDB IDs) | empty | For both trackers. |
 | AniList: live since, MyAnimeList: live since | | Set by the plugin when the tracker goes live; read-only. |
 | AniList: undo window, MyAnimeList: undo window | 10 minutes | Off, 5, 10, 30 or 60 minutes on the Connect page. |
 
@@ -257,7 +312,7 @@ When they look right, turn dry run off for that tracker on the Connect page.
 | Mappings URL | `…/anibridge-mappings/releases/download/v3/mappings.min.json` (plain JSON) |
 | Refresh mappings after (hours) | 24 |
 | Use Shoko's AniList links | on |
-| AniList requests per minute | 30 |
+| AniList requests per minute | 25 (at most 30) |
 | MyAnimeList requests per minute | 60 |
 | Wait before syncing (seconds) | 15 |
 | Connect: AniList client ID and secret, MyAnimeList client ID and secret | |
@@ -269,17 +324,23 @@ Both trackers use OAuth's authorization code grant. The tracker sends the
 code back as a query parameter, so the callback is a plain server request: no
 token passes through the page's JavaScript or the address bar.
 
-1. **Start.** The Connect button, or the Connect page's `start` call, needs
-   the user to be signed in to Shoko. The plugin makes a random **state**
-   value. It is bound to that Shoko user and that tracker, usable once, and
-   only for 10 minutes. For MyAnimeList the plugin also makes a PKCE
+1. **Start.** The Connect page's `start` call needs the user to be signed in
+   to Shoko. The plugin makes a random **state** value. It is bound to that
+   Shoko user and that tracker, usable once, and only for 10 minutes. It is
+   also bound to the browser: the call sets a random nonce in an HttpOnly,
+   SameSite=Lax cookie (Secure on https), and the callback must bring the
+   same nonce back, so an authorize link started by someone else and opened
+   in your browser is refused. The settings page's Connect buttons open the
+   Connect page. For MyAnimeList the plugin also makes a PKCE
    verifier. MyAnimeList only supports the `plain` method, so the challenge
    is the verifier itself. The plugin then sends the browser to the
    tracker's authorize page.
 2. **Callback.** The tracker sends the browser to `/plugin/tracker-sync/callback`
    with the code and the state. This page needs no Shoko sign-in, because
    the tracker's redirect cannot carry one. The state value binds it to a
-   user. A missing, unknown, used or expired state is refused before
+   user, the nonce cookie to the browser (the redirect is a top-level
+   navigation, so a SameSite=Lax cookie comes along). A missing, unknown,
+   used or expired state, or a missing or different nonce, is refused before
    anything is exchanged.
 3. **Exchange.** The plugin exchanges the code for tokens, using the
    client secret and, for MyAnimeList, the verifier. It reads the account
@@ -292,23 +353,30 @@ token passes through the page's JavaScript or the address bar.
 |---|---|---|
 | `GET /plugin/tracker-sync/connect` | the page signs in itself | The Connect page. |
 | `GET /plugin/tracker-sync/callback` | none: bound by the state value | The trackers' redirect target. |
-| `GET /api/plugin/tracker-sync/connect` | Shoko API key | The user's connections and the callback address. No tokens. |
+| `GET /api/plugin/tracker-sync/connect` | Shoko API key | The user's connections, options, never-sync list, recent syncs and the callback address. No tokens. |
 | `POST /api/plugin/tracker-sync/connect/{anilist\|mal}/start` | Shoko API key | Returns the authorize page address. |
 | `POST /api/plugin/tracker-sync/connect/{anilist\|mal}/disconnect` | Shoko API key | Removes the user's tokens and turns the tracker off. |
 | `PUT /api/plugin/tracker-sync/connect/{anilist\|mal}/settings` | Shoko API key | `{"Enabled": …, "DryRun": …}` for the user. |
+| `PUT /api/plugin/tracker-sync/connect/options` | Shoko API key | `{"SyncRewatches": …, "ResumePausedDropped": …, "MakeNewEntriesPrivate": …}`; a missing value is kept. |
+| `POST /api/plugin/tracker-sync/connect/exclusions` | Shoko API key | `{"AnidbID": 12345, "Exclude": true}` adds to the never-sync list, `false` takes off. |
+| `GET`/`PUT /api/plugin/tracker-sync/connect/clients` | Shoko API key, admin | The API clients (never the secrets). 403 for other users. |
 
 ## Rate limits and failures
 
 - **Rate limits.** Each tracker has one limit, shared by all users.
-  AniList's is 30 requests a minute by default; AniList allows about 90.
-  MyAnimeList's is 60 a minute, about one a second. MyAnimeList does not
-  document its limits, so the plugin keeps to that.
-- **429.** The plugin waits for the time the Retry-After header gives.
+  AniList's is 25 requests a minute by default and at most 30 (AniList's own
+  limit is often lowered to 30). MyAnimeList's is 60 a minute, about one a
+  second. MyAnimeList does not document its limits, so the plugin keeps to
+  that.
+- **429.** The plugin waits for the time the Retry-After header gives (in
+  seconds or as a date). When AniList says `X-RateLimit-Remaining: 0`, every
+  request waits until its `X-RateLimit-Reset`.
 - **Server and network errors.** These are retried, then that tracker's sync
   is queued again after 5 and then 10 minutes. The other tracker is not
   asked again.
 - **Refused token.**
-  - On AniList, the failure is logged and not retried. Connect again.
+  - On AniList, the token is cleared and the Connect page shows "Reconnect
+    needed". Connect again.
   - On MyAnimeList, the plugin refreshes the token once and tries again.
 - **Failed MyAnimeList refresh.** If MyAnimeList refuses the refresh token,
   the plugin clears the tokens and sets **MyAnimeList status** to say why.
