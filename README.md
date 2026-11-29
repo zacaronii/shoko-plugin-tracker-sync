@@ -10,6 +10,44 @@ It never lowers anything and never touches scores. Every user connects their
 own accounts with a **Connect** button, and each tracker has its own on/off
 switch and its own dry run, which starts **on**.
 
+> **Early release.** This plugin is new. It starts off and in dry run: once
+> you turn a tracker's sync on, it only logs what it would send until you
+> turn that tracker's dry run off. Check those dry-run lines in the Shoko log,
+> and the Recent syncs list on the Connect page, before you do. Issues are
+> welcome on [GitHub](https://github.com/zacaronii/shoko-plugin-tracker-sync/issues).
+
+## Installing
+
+### From Shoko's plugin repositories
+
+1. In Shoko's Web UI, open **Settings → Plugin Management → Repositories**
+   and add:
+
+   ```
+   https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/metadata/manifest.json
+   ```
+
+2. Browse the plugins, find **Tracker Sync** and install it. New releases are
+   offered there as updates.
+3. Restart Shoko. The log lists `Initialized plugin "Tracker Sync"`.
+
+### By hand
+
+1. Download `TrackerSync-v<version>-any.zip` from the
+   [releases](https://github.com/zacaronii/shoko-plugin-tracker-sync/releases), or build the
+   plugin (see [Building](#building)).
+2. Stop Shoko.
+3. Unzip the release, or copy the contents of `out/linux-x64/`, into Shoko's
+   data folder under `plugins/TrackerSync/`. For the Docker image, this is
+   `/home/shoko/.shoko/Shoko.CLI/plugins/TrackerSync/`.
+4. Start Shoko. The log lists `Initialized plugin "Tracker Sync"`.
+
+### Then
+
+Register the two API clients, enter them on the Connect page, and connect,
+as in [Setting it up](#setting-it-up). The plugin ships no API keys: each
+install registers its own clients. Dry run stays on until you turn it off.
+
 ## What it sends
 
 The same rules apply to both trackers.
@@ -403,15 +441,37 @@ host paths.
 The tests never contact AniList or MyAnimeList. Fake HTTP handlers stand in
 for both, including their token endpoints.
 
-## Installing
+## Releasing
 
-1. Stop Shoko.
-2. Copy the contents of `out/linux-x64/` into Shoko's data folder, under
-   `plugins/TrackerSync/`. For the Docker image, this is
-   `/home/shoko/.shoko/Shoko.CLI/plugins/TrackerSync/`.
-3. Start Shoko. The log lists `Initialized plugin "Tracker Sync"`.
-4. Register the two API clients, enter them in the plugin's settings, and
-   connect, as above. Dry run stays on until you turn it off.
+Pushing a tag `v<version>` runs `.github/workflows/release.yml`. It checks
+that the tag matches `<Version>` in `Directory.Build.props` and is on `main`,
+builds and tests, packs the plugin with `shoko-build` (pinned in
+`.config/dotnet-tools.json`), creates the GitHub release with the zip, and
+writes the release entry (download URL, sha256 checksum, sizes) into
+`manifest.json` on the `metadata` branch, the repository URL above. The
+`manifest.json` on `main` is only a stub; the workflow never commits to
+`main`. The release notes are the annotated tag's message, else the version's section of `CHANGELOG.md`.
+
+```sh
+git tag -a v1.2.3 -m "What changed"   # after bumping <Version> and merging
+git push origin v1.2.3
+```
+
+The `metadata` branch is seeded once by hand, with the plugin's identity
+and no releases; the workflow stops before building if it is missing.
+
+To try the packaging without publishing anything (.NET 10 SDK):
+
+```sh
+dotnet tool restore
+mkdir -p out/proof && cp manifest.json out/proof/
+cd source/Shoko.Plugin.TrackerSync
+dotnet shoko-build -c Release --channel Stable \
+  --tag "v$(dotnet msbuild -getProperty:Version -nologo)" \
+  --manifest ../../out/proof/manifest.json \
+  --output '../../out/proof/TrackerSync-{tag}-{runtime}.zip' \
+  --url 'https://example.invalid/{tag}/TrackerSync-{tag}-{runtime}.zip'
+```
 
 ## License
 
