@@ -6,7 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// Where a run of AniDB regular episodes sits on one tracker entry: AniDB

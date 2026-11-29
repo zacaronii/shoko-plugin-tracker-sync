@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-namespace Shoko.Plugin.AnilistSync.Tests;
+namespace Shoko.Plugin.TrackerSync.Tests;
 
 public class ProgressTests
 {

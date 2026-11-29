@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Services;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// The Connect API, for the signed-in Shoko user (Shoko's API key, as a
@@ -19,7 +19,7 @@ namespace Shoko.Plugin.AnilistSync;
 /// </summary>
 [ApiController]
 [Authorize]
-[Route("api/plugin/anilist-sync/connect")]
+[Route("api/plugin/tracker-sync/connect")]
 public class ConnectController(ConnectService connect, IUserService users) : ControllerBase
 {
     /// <summary>
@@ -142,7 +142,7 @@ public sealed record ConnectError(string Message);
 /// </summary>
 [ApiController]
 [AllowAnonymous]
-[Route("plugin/anilist-sync")]
+[Route("plugin/tracker-sync")]
 public class ConnectPageController(ConnectService connect) : ControllerBase
 {
     /// <summary>The Connect page.</summary>
@@ -211,14 +211,14 @@ internal static class ConnectPages
           <div class="card muted" id="help">
             <p>Each tracker needs an API client whose redirect URL is exactly:</p>
             <p><code id="callback"></code></p>
-            <p>Enter its client ID and secret in Shoko's settings, under Plugins → AniList Sync → Connect.</p>
+            <p>Enter its client ID and secret in Shoko's settings, under Plugins → Tracker Sync → Connect.</p>
           </div>
           <p id="error" class="bad" hidden></p>
         </main>
         <script>
         (function () {
           "use strict";
-          var base = "../../api/plugin/anilist-sync/connect";
+          var base = "../../api/plugin/tracker-sync/connect";
           function apiKey() {
             var q = new URLSearchParams(location.search).get("apikey");
             if (q) { try { history.replaceState(null, "", location.pathname); } catch (e) {} return q; }

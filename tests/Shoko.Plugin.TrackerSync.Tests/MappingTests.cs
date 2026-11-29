@@ -3,7 +3,7 @@ using System.Net;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
-namespace Shoko.Plugin.AnilistSync.Tests;
+namespace Shoko.Plugin.TrackerSync.Tests;
 
 public class MappingTests
 {
@@ -82,7 +82,7 @@ public class MappingTests
     [Fact]
     public async Task Store_DownloadsOnce_ThenUsesTheCache()
     {
-        var folder = Directory.CreateTempSubdirectory("anilist-sync-test");
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
         try
         {
             var calls = 0;
@@ -95,13 +95,13 @@ public class MappingTests
             factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, disposeHandler: false));
             var file = Path.Combine(folder.FullName, "mappings.json");
 
-            var store = new MappingStore(factory.Object, () => new AnilistSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
+            var store = new MappingStore(factory.Object, () => new TrackerSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
             Assert.Equal([new MappingTarget(100, 1, 28, 1)], await store.GetAsync(10, TestContext.Current.CancellationToken));
             Assert.Equal([new MappingTarget(400, 1, 40, 2)], await store.GetAsync(40, TestContext.Current.CancellationToken));
             Assert.Equal(1, calls);
 
             // A new store finds the fresh file and does not download.
-            var again = new MappingStore(factory.Object, () => new AnilistSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
+            var again = new MappingStore(factory.Object, () => new TrackerSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
             Assert.NotEmpty(await again.GetAsync(10, TestContext.Current.CancellationToken));
             Assert.Equal(1, calls);
         }
@@ -114,7 +114,7 @@ public class MappingTests
     [Fact]
     public async Task Store_FailedDownload_KeepsTheOldFile_AndNeverThrows()
     {
-        var folder = Directory.CreateTempSubdirectory("anilist-sync-test");
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
         try
         {
             var file = Path.Combine(folder.FullName, "mappings.json");
@@ -123,10 +123,10 @@ public class MappingTests
             var factory = new Mock<IHttpClientFactory>();
             factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(new LambdaHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway))));
 
-            var store = new MappingStore(factory.Object, () => new AnilistSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
+            var store = new MappingStore(factory.Object, () => new TrackerSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
             Assert.NotEmpty(await store.GetAsync(10, TestContext.Current.CancellationToken));
 
-            var empty = new MappingStore(factory.Object, () => new AnilistSyncConfiguration(), Path.Combine(folder.FullName, "none.json"), TimeProvider.System, NullLogger.Instance);
+            var empty = new MappingStore(factory.Object, () => new TrackerSyncConfiguration(), Path.Combine(folder.FullName, "none.json"), TimeProvider.System, NullLogger.Instance);
             Assert.Empty(await empty.GetAsync(10, TestContext.Current.CancellationToken));
         }
         finally

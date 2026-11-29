@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.User;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// Connecting a tracker could not start.
@@ -42,7 +42,7 @@ public sealed record TrackerConnection(string Tracker, string Name, bool ClientC
 public sealed class ConnectService
 {
     /// <summary>The callback's path on the Shoko server.</summary>
-    public const string CallbackPath = "/plugin/anilist-sync/callback";
+    public const string CallbackPath = "/plugin/tracker-sync/callback";
 
     /// <summary>How long a state value stays usable.</summary>
     public static readonly TimeSpan StateLifetime = TimeSpan.FromMinutes(10);
@@ -51,7 +51,7 @@ public sealed class ConnectService
 
     private readonly IReadOnlyDictionary<string, ITrackerOAuth> _trackers;
 
-    private readonly Func<AnilistSyncConfiguration> _config;
+    private readonly Func<TrackerSyncConfiguration> _config;
 
     private readonly IUserSettingsStore _store;
 
@@ -66,7 +66,7 @@ public sealed class ConnectService
     /// <summary>
     /// Creates the service.
     /// </summary>
-    public ConnectService(IEnumerable<ITrackerOAuth> trackers, Func<AnilistSyncConfiguration> config, IUserSettingsStore store, Func<int, IUser?> users, TimeProvider time, ILogger logger)
+    public ConnectService(IEnumerable<ITrackerOAuth> trackers, Func<TrackerSyncConfiguration> config, IUserSettingsStore store, Func<int, IUser?> users, TimeProvider time, ILogger logger)
     {
         _trackers = trackers.ToDictionary(t => t.ID, StringComparer.OrdinalIgnoreCase);
         _config = config;

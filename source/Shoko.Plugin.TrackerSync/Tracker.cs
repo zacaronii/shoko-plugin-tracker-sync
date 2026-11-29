@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// A list status, in AniList's terms; another tracker maps its own onto these.

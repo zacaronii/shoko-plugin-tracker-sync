@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Moq;
 using Shoko.Abstractions.User;
 
-namespace Shoko.Plugin.AnilistSync.Tests;
+namespace Shoko.Plugin.TrackerSync.Tests;
 
 /// <summary>
 /// A stand-in for MyAnimeList's API v2 and its token endpoint: keeps one list
@@ -139,14 +139,14 @@ internal sealed class ProviderMappings(Dictionary<string, Dictionary<int, IReadO
 /// <summary>User settings kept in memory, by user ID.</summary>
 internal sealed class MemoryStore : IUserSettingsStore
 {
-    public Dictionary<int, AnilistSyncUserConfiguration> Data { get; } = [];
+    public Dictionary<int, TrackerSyncUserConfiguration> Data { get; } = [];
 
     public int Saves { get; private set; }
 
-    public AnilistSyncUserConfiguration Load(IUser user)
-        => Data.TryGetValue(user.LocalID, out var c) ? Copy(c) : new AnilistSyncUserConfiguration();
+    public TrackerSyncUserConfiguration Load(IUser user)
+        => Data.TryGetValue(user.LocalID, out var c) ? Copy(c) : new TrackerSyncUserConfiguration();
 
-    public void Update(IUser user, Action<AnilistSyncUserConfiguration> change)
+    public void Update(IUser user, Action<TrackerSyncUserConfiguration> change)
     {
         var c = Load(user);
         change(c);
@@ -154,10 +154,10 @@ internal sealed class MemoryStore : IUserSettingsStore
         Saves++;
     }
 
-    public AnilistSyncUserConfiguration Get(int id) => Data.TryGetValue(id, out var c) ? c : new();
+    public TrackerSyncUserConfiguration Get(int id) => Data.TryGetValue(id, out var c) ? c : new();
 
-    private static AnilistSyncUserConfiguration Copy(AnilistSyncUserConfiguration c)
-        => (AnilistSyncUserConfiguration)typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(c, null)!;
+    private static TrackerSyncUserConfiguration Copy(TrackerSyncUserConfiguration c)
+        => (TrackerSyncUserConfiguration)typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(c, null)!;
 }
 
 internal static class MalMake
@@ -178,7 +178,7 @@ internal static class MalMake
         return user.Object;
     }
 
-    public static AnilistSyncConfiguration Config() => new()
+    public static TrackerSyncConfiguration Config() => new()
     {
         DebounceSeconds = 0,
         AnilistClientID = "4242",

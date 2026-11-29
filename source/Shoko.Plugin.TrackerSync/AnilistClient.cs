@@ -11,7 +11,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// Talks to AniList's GraphQL API, one request at a time through the shared
@@ -43,7 +43,7 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
     public const string GraphQLUrl = "https://graphql.anilist.co";
 
     /// <summary>The name of the <see cref="HttpClient"/> used.</summary>
-    public const string HttpClientName = "anilist-sync-graphql";
+    public const string HttpClientName = "tracker-sync-anilist";
 
     internal const int MaxAttempts = 3;
 

@@ -8,17 +8,17 @@ using Shoko.Abstractions.Config;
 using Shoko.Abstractions.UI.Attributes;
 using Shoko.Abstractions.UI.Enums;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// The plugin's server-wide settings, shown under the plugin in Shoko's
 /// settings. Each user's own tracker settings live in
-/// <see cref="AnilistSyncUserConfiguration"/>; <see cref="Accounts"/> is the
+/// <see cref="TrackerSyncUserConfiguration"/>; <see cref="Accounts"/> is the
 /// AniList half kept here, for servers whose Web UI cannot edit user
 /// configurations yet.
 /// </summary>
-[Display(Name = "AniList Sync")]
-public class AnilistSyncConfiguration : IPluginConfiguration
+[Display(Name = "Tracker Sync", Description = "Sends watch progress to AniList and MyAnimeList. Set each tracker's API client under Connect, then press Connect AniList or Connect MyAnimeList (or open the Connect page as any user).")]
+public class TrackerSyncConfiguration : IPluginConfiguration
 {
     /// <summary>
     /// Where the AniDB to AniList mapping file is downloaded from.
@@ -64,14 +64,14 @@ public class AnilistSyncConfiguration : IPluginConfiguration
     /// Per-user AniList settings kept in the plugin settings, keyed by Shoko
     /// username. A user's own user configuration wins over an entry here.
     /// </summary>
-    [Display(Name = "Accounts", Description = "AniList settings per Shoko user, for when the Web UI cannot edit a user's own settings. A user's own 'anilist-sync' user configuration wins over an entry here. The Connect buttons and page always save to the user's own configuration.")]
+    [Display(Name = "Accounts", Description = "AniList settings per Shoko user, for when the Web UI cannot edit a user's own settings. A user's own 'tracker-sync' user configuration wins over an entry here. The Connect buttons and page always save to the user's own configuration.")]
     public List<AnilistAccount> Accounts { get; set; } = [];
 
     /// <summary>
     /// The ID of the AniList API client used by the Connect flow.
     /// </summary>
     [SectionName("Connect")]
-    [Display(Name = "AniList client ID", Description = "From anilist.co/settings/developer. The client's redirect URL must be this server's callback, shown on the Connect page: http://YOUR-SHOKO:8111/plugin/anilist-sync/callback")]
+    [Display(Name = "AniList client ID", Description = "From anilist.co/settings/developer. The client's redirect URL must be this server's callback, shown on the Connect page: http://YOUR-SHOKO:8111/plugin/tracker-sync/callback")]
     public string AnilistClientID { get; set; } = string.Empty;
 
     /// <summary>
@@ -118,7 +118,7 @@ public class AnilistSyncConfiguration : IPluginConfiguration
     /// </summary>
     [Display(Name = "Connect AniList")]
     [CustomAction(Theme = DisplayColorTheme.Primary, SectionName = "Connect")]
-    public ConfigurationActionResult ConnectAnilist(ConfigurationActionContext<AnilistSyncConfiguration> context)
+    public ConfigurationActionResult ConnectAnilist(ConfigurationActionContext<TrackerSyncConfiguration> context)
         => StartConnect(context, TrackerIDs.Anilist);
 
     /// <summary>
@@ -126,10 +126,10 @@ public class AnilistSyncConfiguration : IPluginConfiguration
     /// </summary>
     [Display(Name = "Connect MyAnimeList")]
     [CustomAction(Theme = DisplayColorTheme.Primary, SectionName = "Connect")]
-    public ConfigurationActionResult ConnectMyAnimeList(ConfigurationActionContext<AnilistSyncConfiguration> context)
+    public ConfigurationActionResult ConnectMyAnimeList(ConfigurationActionContext<TrackerSyncConfiguration> context)
         => StartConnect(context, TrackerIDs.MyAnimeList);
 
-    private static ConfigurationActionResult StartConnect(ConfigurationActionContext<AnilistSyncConfiguration> context, string tracker)
+    private static ConfigurationActionResult StartConnect(ConfigurationActionContext<TrackerSyncConfiguration> context, string tracker)
     {
         if (context.User is not { } user)
             return new("Sign in to Shoko to connect a tracker.", DisplayColorTheme.Warning);
@@ -188,16 +188,16 @@ public class AnilistAccount : AnilistUserSettings
 
 /// <summary>
 /// One Shoko user's tracker settings, kept per user by Shoko's user
-/// configurations under the ID <c>anilist-sync</c>: AniList (from the base
+/// configurations under the ID <c>tracker-sync</c>: AniList (from the base
 /// class) and MyAnimeList. The Connect flow fills the tokens.
 /// </summary>
-[Display(Name = "AniList Sync")]
-public class AnilistSyncUserConfiguration : AnilistUserSettings, IUserConfiguration
+[Display(Name = "Tracker Sync", Description = "Your AniList and MyAnimeList connections and switches. The Connect page fills the tokens.")]
+public class TrackerSyncUserConfiguration : AnilistUserSettings, IUserConfiguration
 {
     /// <summary>
     /// The user configuration's ID.
     /// </summary>
-    public const string ID = "anilist-sync";
+    public const string ID = "tracker-sync";
 
     /// <summary>
     /// The AniList account the token belongs to, set by the Connect flow.

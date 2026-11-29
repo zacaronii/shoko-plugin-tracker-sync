@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Shoko.Plugin.AnilistSync.Tests;
+namespace Shoko.Plugin.TrackerSync.Tests;
 
 /// <summary>
 /// A stand-in for AniList's GraphQL endpoint: keeps one list per test, answers
@@ -128,12 +128,12 @@ internal static class Make
         return (new AnilistClient(() => http, gate, NoDelay), fake);
     }
 
-    public static AnilistSyncUserConfiguration Settings(bool dryRun = false, string? token = FakeAnilist.Token, bool rewatches = false, bool enabled = true)
+    public static TrackerSyncUserConfiguration Settings(bool dryRun = false, string? token = FakeAnilist.Token, bool rewatches = false, bool enabled = true)
         => new() { Enabled = enabled, DryRun = dryRun, AccessToken = token, SyncRewatches = rewatches };
 
     public static SeriesSnapshot Snapshot(int anidbID, IEnumerable<int> watched, int trigger, bool repeat = false, IReadOnlyList<int>? links = null)
         => new("Test Anime", anidbID, links ?? [], watched.ToDictionary(n => n, n => (DateTime?)new DateTime(2026, 11, n % 28 + 1)), trigger, repeat);
 
-    public static SyncService Sync(ITrackerService client, IMappingSource mappings, AnilistSyncConfiguration? config = null, ILogger? logger = null)
-        => new(client, mappings, () => config ?? new AnilistSyncConfiguration(), logger ?? NullLogger.Instance);
+    public static SyncService Sync(ITrackerService client, IMappingSource mappings, TrackerSyncConfiguration? config = null, ILogger? logger = null)
+        => new(client, mappings, () => config ?? new TrackerSyncConfiguration(), logger ?? NullLogger.Instance);
 }

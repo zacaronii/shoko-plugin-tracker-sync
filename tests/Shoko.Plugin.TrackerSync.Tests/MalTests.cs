@@ -2,7 +2,7 @@
 using System.Net;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Shoko.Plugin.AnilistSync.Tests;
+namespace Shoko.Plugin.TrackerSync.Tests;
 
 public class MalClientTests
 {
@@ -279,7 +279,7 @@ public class BothTrackersTests
 {
     private sealed record World(SyncQueue Queue, FakeAnilist Anilist, FakeMal Mal, FakeShoko Shoko, MemoryStore Store, ManualClock Clock);
 
-    private static World Setup(Action<AnilistSyncUserConfiguration> settings)
+    private static World Setup(Action<TrackerSyncUserConfiguration> settings)
     {
         var config = MalMake.Config();
         var shoko = new FakeShoko();
@@ -294,7 +294,7 @@ public class BothTrackersTests
             [TrackerIDs.MyAnimeList] = new() { [10] = [MappingTarget.Identity(5100)] },
         });
         var store = new MemoryStore();
-        var own = new AnilistSyncUserConfiguration
+        var own = new TrackerSyncUserConfiguration
         {
             Enabled = true, DryRun = false, AccessToken = FakeAnilist.Token,
             MalEnabled = true, MalDryRun = false, MalAccessToken = FakeMal.Token, MalRefreshToken = FakeMal.RefreshToken, MalTokenExpiresAt = clock.Now + TimeSpan.FromDays(20),

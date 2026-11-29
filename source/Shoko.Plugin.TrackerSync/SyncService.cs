@@ -6,7 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// What a sync did for one tracker target.
@@ -36,14 +36,14 @@ public sealed class SyncService
 
     private readonly IMappingSource _mappings;
 
-    private readonly Func<AnilistSyncConfiguration> _config;
+    private readonly Func<TrackerSyncConfiguration> _config;
 
     private readonly ILogger _logger;
 
     /// <summary>
     /// Creates the service.
     /// </summary>
-    public SyncService(ITrackerService client, IMappingSource mappings, Func<AnilistSyncConfiguration> config, ILogger logger)
+    public SyncService(ITrackerService client, IMappingSource mappings, Func<TrackerSyncConfiguration> config, ILogger logger)
     {
         _client = client;
         _mappings = mappings;

@@ -11,7 +11,7 @@ using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
 
-namespace Shoko.Plugin.AnilistSync.Tests;
+namespace Shoko.Plugin.TrackerSync.Tests;
 
 /// <summary>A clock the test moves by hand.</summary>
 internal sealed class ManualClock : TimeProvider
@@ -189,7 +189,7 @@ public class AdapterTests
     [Fact]
     public void OwnUserConfiguration_WinsOverTheAccountsList()
     {
-        var config = new AnilistSyncConfiguration { Accounts = [new() { ShokoUsername = "viewer", AccessToken = "from-list", Enabled = true }] };
+        var config = new TrackerSyncConfiguration { Accounts = [new() { ShokoUsername = "viewer", AccessToken = "from-list", Enabled = true }] };
         Assert.Equal("own", ShokoAdapter.ResolveSettings("Viewer", Make.Settings(token: "own"), config)?.AccessToken);
         Assert.Equal("from-list", ShokoAdapter.ResolveSettings("Viewer", Make.Settings(token: null), config)?.AccessToken);
         Assert.Equal("from-list", ShokoAdapter.ResolveSettings("Viewer", null, config)?.AccessToken);
@@ -209,9 +209,9 @@ public class AdapterTests
 
 public class QueueTests
 {
-    private static (SyncQueue Queue, FakeAnilist Anilist, ManualClock Clock, FakeShoko Shoko) Setup(AnilistSyncUserConfiguration? own, AnilistSyncConfiguration? config = null)
+    private static (SyncQueue Queue, FakeAnilist Anilist, ManualClock Clock, FakeShoko Shoko) Setup(TrackerSyncUserConfiguration? own, TrackerSyncConfiguration? config = null)
     {
-        config ??= new AnilistSyncConfiguration { DebounceSeconds = 15 };
+        config ??= new TrackerSyncConfiguration { DebounceSeconds = 15 };
         var shoko = new FakeShoko();
         var (client, anilist) = Make.Client();
         anilist.Media[100] = new() { Episodes = 3 };
@@ -266,7 +266,7 @@ public class QueueTests
     [Fact]
     public async Task TransientFailure_IsTriedAgainLater()
     {
-        var (queue, anilist, clock, shoko) = Setup(Make.Settings(), new AnilistSyncConfiguration { DebounceSeconds = 0 });
+        var (queue, anilist, clock, shoko) = Setup(Make.Settings(), new TrackerSyncConfiguration { DebounceSeconds = 0 });
         for (var i = 0; i < AnilistClient.MaxAttempts; i++)
             anilist.Interjections.Enqueue(() => new HttpResponseMessage(System.Net.HttpStatusCode.BadGateway));
         shoko.Watch(11);
@@ -285,7 +285,7 @@ public class QueueTests
     [Fact]
     public async Task BrokenShoko_NeverThrows()
     {
-        var (queue, _, _, shoko) = Setup(Make.Settings(), new AnilistSyncConfiguration { DebounceSeconds = 0 });
+        var (queue, _, _, shoko) = Setup(Make.Settings(), new TrackerSyncConfiguration { DebounceSeconds = 0 });
         shoko.Watch(11);
         queue.OnEpisodeUserDataSaved(null, shoko.Saved(11));
         shoko.Metadata.Setup(m => m.GetShokoSeriesByID(It.IsAny<int>())).Throws(new InvalidOperationException("boom"));

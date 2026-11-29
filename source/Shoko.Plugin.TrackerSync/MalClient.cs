@@ -11,7 +11,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// Talks to MyAnimeList's API v2, one request at a time through its own
@@ -42,7 +42,7 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
     public const string TokenUrl = "https://myanimelist.net/v1/oauth2/token";
 
     /// <summary>The name of the <see cref="HttpClient"/> used.</summary>
-    public const string HttpClientName = "anilist-sync-mal";
+    public const string HttpClientName = "tracker-sync-mal";
 
     internal const string MediaFields = "id,num_episodes,my_list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date}";
 

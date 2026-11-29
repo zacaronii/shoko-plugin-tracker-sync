@@ -15,7 +15,7 @@ using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// One tracker as the queue sees it: its sync, whether a user has it on, and
@@ -60,7 +60,7 @@ public sealed class SyncQueue : BackgroundService
 
     private readonly IMetadataService _metadata;
 
-    private readonly Func<AnilistSyncConfiguration> _config;
+    private readonly Func<TrackerSyncConfiguration> _config;
 
     private readonly IReadOnlyList<TrackerLane> _lanes;
 
@@ -77,7 +77,7 @@ public sealed class SyncQueue : BackgroundService
         IUserDataService userData,
         IUserService users,
         IMetadataService metadata,
-        ConfigurationProvider<AnilistSyncConfiguration> configurationProvider,
+        ConfigurationProvider<TrackerSyncConfiguration> configurationProvider,
         TrackerLanes lanes,
         ILogger<SyncQueue> logger
     ) : this(userData, users, metadata, () => configurationProvider.Load(), lanes.Lanes, TimeProvider.System, logger) { }
@@ -90,8 +90,8 @@ public sealed class SyncQueue : BackgroundService
         IUserDataService userData,
         IUserService users,
         IMetadataService metadata,
-        Func<IUser, AnilistSyncUserConfiguration?> ownSettings,
-        Func<AnilistSyncConfiguration> config,
+        Func<IUser, TrackerSyncUserConfiguration?> ownSettings,
+        Func<TrackerSyncConfiguration> config,
         SyncService sync,
         TimeProvider time,
         ILogger logger
@@ -101,7 +101,7 @@ public sealed class SyncQueue : BackgroundService
         IUserDataService userData,
         IUserService users,
         IMetadataService metadata,
-        Func<AnilistSyncConfiguration> config,
+        Func<TrackerSyncConfiguration> config,
         IReadOnlyList<TrackerLane> lanes,
         TimeProvider time,
         ILogger logger
@@ -120,18 +120,18 @@ public sealed class SyncQueue : BackgroundService
     /// The AniList lane: the user's own settings when they hold a token, else
     /// the plugin's accounts list entry.
     /// </summary>
-    public static TrackerLane AnilistLane(SyncService sync, Func<IUser, AnilistSyncUserConfiguration?> ownSettings, Func<AnilistSyncConfiguration> config, ILogger logger)
+    public static TrackerLane AnilistLane(SyncService sync, Func<IUser, TrackerSyncUserConfiguration?> ownSettings, Func<TrackerSyncConfiguration> config, ILogger logger)
     {
         AnilistUserSettings? Settings(IUser user)
         {
-            AnilistSyncUserConfiguration? own = null;
+            TrackerSyncUserConfiguration? own = null;
             try
             {
                 own = ownSettings(user);
             }
             catch (Exception ex)
             {
-                logger.LogDebug(ex, "Unable to read the AniList Sync user configuration of {User}.", user.Username);
+                logger.LogDebug(ex, "Unable to read the Tracker Sync user configuration of {User}.", user.Username);
             }
 
             return ShokoAdapter.ResolveSettings(user.Username, own, config());

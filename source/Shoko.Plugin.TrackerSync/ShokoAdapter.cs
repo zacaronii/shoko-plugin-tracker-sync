@@ -11,7 +11,7 @@ using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// Reads what the sync needs out of Shoko.
@@ -38,11 +38,11 @@ public static class ShokoAdapter
     }
 
     /// <summary>
-    /// The user's effective settings: their own <c>anilist-sync</c> user
+    /// The user's effective settings: their own <c>tracker-sync</c> user
     /// configuration when it holds a token, else the plugin settings' entry
     /// for their username, else <c>null</c>.
     /// </summary>
-    public static AnilistUserSettings? ResolveSettings(string username, AnilistSyncUserConfiguration? own, AnilistSyncConfiguration config)
+    public static AnilistUserSettings? ResolveSettings(string username, TrackerSyncUserConfiguration? own, TrackerSyncConfiguration config)
     {
         if (own is not null && !string.IsNullOrWhiteSpace(own.AccessToken))
             return own;

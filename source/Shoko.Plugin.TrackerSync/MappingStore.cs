@@ -7,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// Finds the AniList targets of an AniDB anime in the mapping file.
@@ -38,13 +38,13 @@ public sealed class MappingStore : IMappingSource
     /// <summary>
     /// The name of the <see cref="HttpClient"/> used for the download.
     /// </summary>
-    public const string HttpClientName = "anilist-sync-mappings";
+    public const string HttpClientName = "tracker-sync-mappings";
 
     private static readonly TimeSpan FailedDownloadBackoff = TimeSpan.FromMinutes(30);
 
     private readonly IHttpClientFactory _httpClients;
 
-    private readonly Func<AnilistSyncConfiguration> _config;
+    private readonly Func<TrackerSyncConfiguration> _config;
 
     private readonly string _cacheFile;
 
@@ -68,7 +68,7 @@ public sealed class MappingStore : IMappingSource
     /// <param name="cacheFile">Where the downloaded file is kept.</param>
     /// <param name="time">The clock.</param>
     /// <param name="logger">The logger.</param>
-    public MappingStore(IHttpClientFactory httpClients, Func<AnilistSyncConfiguration> config, string cacheFile, TimeProvider time, ILogger logger)
+    public MappingStore(IHttpClientFactory httpClients, Func<TrackerSyncConfiguration> config, string cacheFile, TimeProvider time, ILogger logger)
     {
         _httpClients = httpClients;
         _config = config;

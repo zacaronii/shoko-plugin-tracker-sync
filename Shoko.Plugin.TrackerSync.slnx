@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="source/Shoko.Plugin.TrackerSync/Shoko.Plugin.TrackerSync.csproj" />
+  <Project Path="tests/Shoko.Plugin.TrackerSync.Tests/Shoko.Plugin.TrackerSync.Tests.csproj" />
+</Solution>

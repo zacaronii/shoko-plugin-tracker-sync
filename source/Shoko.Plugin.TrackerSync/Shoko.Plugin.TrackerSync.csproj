@@ -7,21 +7,21 @@
         <ImplicitUsings>disable</ImplicitUsings>
         <EnableDynamicLoading>true</EnableDynamicLoading>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <AssemblyName>Shoko.Plugin.AnilistSync</AssemblyName>
-        <RootNamespace>Shoko.Plugin.AnilistSync</RootNamespace>
-        <Title>AniList Sync</Title>
+        <AssemblyName>Shoko.Plugin.TrackerSync</AssemblyName>
+        <RootNamespace>Shoko.Plugin.TrackerSync</RootNamespace>
+        <Title>Tracker Sync</Title>
         <Authors>zacaronii</Authors>
-        <RepositoryUrl>https://github.com/zacaronii/shoko-plugin-anilist-sync</RepositoryUrl>
+        <RepositoryUrl>https://github.com/zacaronii/shoko-plugin-tracker-sync</RepositoryUrl>
         <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     </PropertyGroup>
 
     <PropertyGroup Label="Plugin">
         <PluginGenerateClass>true</PluginGenerateClass>
-        <PluginID>c37de53b-35ce-5a60-a363-5aec1ea5f19e</PluginID>
-        <PluginName>AniList Sync</PluginName>
+        <PluginID>4b9cf8fd-da9c-53bb-96aa-02a9bbdf7666</PluginID>
+        <PluginName>Tracker Sync</PluginName>
         <PluginOverview>Sends each Shoko user's watch progress to their AniList and MyAnimeList lists: progress, watching and completed. Never lowers progress and never touches scores. Connect each tracker with a button.</PluginOverview>
-        <PluginNamespace>anilist-sync</PluginNamespace>
+        <PluginNamespace>tracker-sync</PluginNamespace>
         <PluginTags>anilist,myanimelist,mal,sync,watch-state,scrobble</PluginTags>
     </PropertyGroup>
 
@@ -35,7 +35,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <InternalsVisibleTo Include="Shoko.Plugin.AnilistSync.Tests" />
+        <InternalsVisibleTo Include="Shoko.Plugin.TrackerSync.Tests" />
         <InternalsVisibleTo Include="DynamicProxyGenAssembly2" />
     </ItemGroup>
 </Project>

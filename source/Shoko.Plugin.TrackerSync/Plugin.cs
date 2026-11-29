@@ -13,30 +13,30 @@ using Shoko.Abstractions.Plugin.Enums;
 using Shoko.Abstractions.Plugin.Models;
 using Shoko.Abstractions.User.Services;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
 /// The plugin. Its identity comes from the project's <c>Plugin*</c>
 /// properties; this half registers its settings and services.
 /// </summary>
-public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceRegistration
+public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceRegistration
 {
-    private const string UserAgent = "shoko-plugin-anilist-sync";
+    private const string UserAgent = "shoko-plugin-tracker-sync";
 
     /// <summary>
     /// The Connect page, offered to every signed-in user.
     /// </summary>
     public IReadOnlyList<PluginPage> GetPages() =>
     [
-        new() { Name = "Connect AniList and MyAnimeList", Url = "/plugin/anilist-sync/connect", Visibility = PluginPageVisibility.Authenticated, CanEmbed = true },
+        new() { Name = "Connect AniList and MyAnimeList", Url = "/plugin/tracker-sync/connect", Visibility = PluginPageVisibility.Authenticated, CanEmbed = true },
     ];
 
     /// <inheritdoc/>
     public static void RegisterServices(IServiceCollection serviceCollection, IApplicationPaths applicationPaths)
     {
-        serviceCollection.AddUserConfiguration<Plugin, AnilistSyncUserConfiguration>(AnilistSyncUserConfiguration.ID, options =>
+        serviceCollection.AddUserConfiguration<Plugin, TrackerSyncUserConfiguration>(TrackerSyncUserConfiguration.ID, options =>
         {
-            options.Name = "AniList Sync";
+            options.Name = "Tracker Sync";
             options.Description = "Your AniList and MyAnimeList tokens (set by the Connect page), and whether your watches are sent to each.";
         });
 
@@ -66,7 +66,7 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
 
         serviceCollection.AddSingleton(provider =>
         {
-            var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
+            var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
             return new RequestGate(() => config.Load().RequestsPerMinute, TimeProvider.System);
         });
 
@@ -79,7 +79,7 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
         serviceCollection.AddSingleton(provider =>
         {
             var factory = provider.GetRequiredService<IHttpClientFactory>();
-            var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
+            var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
             // MAL's own gate: its limits are not documented, so about one request a second.
             var gate = new RequestGate(() => config.Load().MalRequestsPerMinute, TimeProvider.System);
             return new MalClient(() => factory.CreateClient(MalClient.HttpClientName), gate);
@@ -91,7 +91,7 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
 
         serviceCollection.AddSingleton(provider =>
         {
-            var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
+            var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
             var users = provider.GetRequiredService<IUserService>();
             return new ConnectService(
                 [provider.GetRequiredService<AnilistClient>(), provider.GetRequiredService<MalClient>()],
@@ -105,7 +105,7 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
 
         serviceCollection.AddSingleton<IMappingSource>(provider =>
         {
-            var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
+            var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
             var paths = provider.GetRequiredService<PluginPaths<Plugin>>();
             return new MappingStore(
                 provider.GetRequiredService<IHttpClientFactory>(),
@@ -118,7 +118,7 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
 
         serviceCollection.AddSingleton(provider =>
         {
-            var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
+            var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
             var mappings = provider.GetRequiredService<IMappingSource>();
             var store = provider.GetRequiredService<IUserSettingsStore>();
             var anilist = new SyncService(provider.GetRequiredService<AnilistClient>(), mappings, () => config.Load(), provider.GetRequiredService<ILogger<SyncService>>());

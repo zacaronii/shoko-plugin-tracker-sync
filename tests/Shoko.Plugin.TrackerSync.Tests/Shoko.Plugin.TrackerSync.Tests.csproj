@@ -24,6 +24,6 @@
     <!-- The plugin leaves the abstractions' runtime to the server; the test host brings its own copy, of the same version. -->
     <ItemGroup>
         <PackageReference Include="Shoko.Abstractions" Version="$(ShokoAbstractionsVersion)" />
-        <ProjectReference Include="../../source/Shoko.Plugin.AnilistSync/Shoko.Plugin.AnilistSync.csproj" />
+        <ProjectReference Include="../../source/Shoko.Plugin.TrackerSync/Shoko.Plugin.TrackerSync.csproj" />
     </ItemGroup>
 </Project>

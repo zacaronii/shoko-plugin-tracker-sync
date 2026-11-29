@@ -6,10 +6,10 @@ using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.User;
 
-namespace Shoko.Plugin.AnilistSync;
+namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
-/// Reads and changes a user's own <c>anilist-sync</c> user configuration.
+/// Reads and changes a user's own <c>tracker-sync</c> user configuration.
 /// Changes are made one at a time, so a token refresh and a Connect never
 /// overwrite each other.
 /// </summary>
@@ -18,12 +18,12 @@ public interface IUserSettingsStore
     /// <summary>
     /// The user's settings; a new, default instance when none are stored.
     /// </summary>
-    AnilistSyncUserConfiguration Load(IUser user);
+    TrackerSyncUserConfiguration Load(IUser user);
 
     /// <summary>
     /// Loads the user's settings, applies a change and saves them.
     /// </summary>
-    void Update(IUser user, Action<AnilistSyncUserConfiguration> change);
+    void Update(IUser user, Action<TrackerSyncUserConfiguration> change);
 }
 
 /// <summary>
@@ -34,17 +34,17 @@ public sealed class UserSettingsStore(IUserConfigurationService userConfiguratio
     private readonly Lock _lock = new();
 
     /// <inheritdoc/>
-    public AnilistSyncUserConfiguration Load(IUser user)
-        => userConfigurations.Load<AnilistSyncUserConfiguration>(user, AnilistSyncUserConfiguration.ID);
+    public TrackerSyncUserConfiguration Load(IUser user)
+        => userConfigurations.Load<TrackerSyncUserConfiguration>(user, TrackerSyncUserConfiguration.ID);
 
     /// <inheritdoc/>
-    public void Update(IUser user, Action<AnilistSyncUserConfiguration> change)
+    public void Update(IUser user, Action<TrackerSyncUserConfiguration> change)
     {
         lock (_lock)
         {
             var config = Load(user);
             change(config);
-            userConfigurations.Save(user, AnilistSyncUserConfiguration.ID, config);
+            userConfigurations.Save(user, TrackerSyncUserConfiguration.ID, config);
         }
     }
 }
@@ -67,7 +67,7 @@ public sealed class MalAccountSource
 
     private readonly IUserSettingsStore _store;
 
-    private readonly Func<AnilistSyncConfiguration> _config;
+    private readonly Func<TrackerSyncConfiguration> _config;
 
     private readonly TimeProvider _time;
 
@@ -78,7 +78,7 @@ public sealed class MalAccountSource
     /// <summary>
     /// Creates the source.
     /// </summary>
-    public MalAccountSource(ITrackerOAuth oauth, IUserSettingsStore store, Func<AnilistSyncConfiguration> config, TimeProvider time, ILogger logger)
+    public MalAccountSource(ITrackerOAuth oauth, IUserSettingsStore store, Func<TrackerSyncConfiguration> config, TimeProvider time, ILogger logger)
     {
         _oauth = oauth;
         _store = store;
@@ -134,7 +134,7 @@ public sealed class MalAccountSource
             : null;
     }
 
-    private async Task<AnilistSyncUserConfiguration?> RefreshAsync(IUser user, string refreshToken, CancellationToken cancellationToken)
+    private async Task<TrackerSyncUserConfiguration?> RefreshAsync(IUser user, string refreshToken, CancellationToken cancellationToken)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -191,7 +191,7 @@ public sealed class MalAccountSource
         _logger.LogWarning("MyAnimeList is disconnected for {User}: {Reason}", user.Username, reason);
     }
 
-    private AnilistSyncUserConfiguration? Load(IUser user)
+    private TrackerSyncUserConfiguration? Load(IUser user)
     {
         try
         {
@@ -199,7 +199,7 @@ public sealed class MalAccountSource
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Unable to read the AniList Sync user configuration of {User}.", user.Username);
+            _logger.LogDebug(ex, "Unable to read the Tracker Sync user configuration of {User}.", user.Username);
             return null;
         }
     }

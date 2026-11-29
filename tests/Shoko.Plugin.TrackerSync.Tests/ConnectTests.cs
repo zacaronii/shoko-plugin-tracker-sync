@@ -2,7 +2,7 @@
 using Microsoft.AspNetCore.Http;
 using Shoko.Abstractions.User;
 
-namespace Shoko.Plugin.AnilistSync.Tests;
+namespace Shoko.Plugin.TrackerSync.Tests;
 
 public class ConnectTests
 {
@@ -16,7 +16,7 @@ public class ConnectTests
         public required MemoryStore Store { get; init; }
         public required ListLogger Log { get; init; }
         public required ManualClock Clock { get; init; }
-        public required AnilistSyncConfiguration Config { get; init; }
+        public required TrackerSyncConfiguration Config { get; init; }
         public IUser Alice { get; } = MalMake.User(1, "alice");
         public IUser Bob { get; } = MalMake.User(2, "bob");
     }
@@ -58,7 +58,7 @@ public class ConnectTests
         var q = Query(url);
         Assert.Equal("4242", q["client_id"]);
         Assert.Equal("code", q["response_type"]);
-        Assert.Equal("http://192.0.2.10:8111/plugin/anilist-sync/callback", q["redirect_uri"]);
+        Assert.Equal("http://192.0.2.10:8111/plugin/tracker-sync/callback", q["redirect_uri"]);
         Assert.True(q["state"].Length >= 40);
         Assert.Equal(1, w.Connect.PendingCount);
     }
@@ -68,7 +68,7 @@ public class ConnectTests
     {
         var w = Setup();
         w.Config.CallbackBaseUrl = "http://shoko.example.test:8111/";
-        Assert.Equal("http://shoko.example.test:8111/plugin/anilist-sync/callback", Query(w.Connect.Start(w.Alice, "anilist", Shoko))["redirect_uri"]);
+        Assert.Equal("http://shoko.example.test:8111/plugin/tracker-sync/callback", Query(w.Connect.Start(w.Alice, "anilist", Shoko))["redirect_uri"]);
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class ConnectTests
         Assert.True(w.Store.Get(1).DryRun);
         Assert.False(w.Store.Data.ContainsKey(2));
         var exchange = Assert.Single(w.Anilist.TokenRequests);
-        Assert.Equal("http://192.0.2.10:8111/plugin/anilist-sync/callback", exchange["redirect_uri"]!.GetValue<string>());
+        Assert.Equal("http://192.0.2.10:8111/plugin/tracker-sync/callback", exchange["redirect_uri"]!.GetValue<string>());
     }
 
     [Fact]

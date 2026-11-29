@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="source/Shoko.Plugin.AnilistSync/Shoko.Plugin.AnilistSync.csproj" />
-  <Project Path="tests/Shoko.Plugin.AnilistSync.Tests/Shoko.Plugin.AnilistSync.Tests.csproj" />
-</Solution>
