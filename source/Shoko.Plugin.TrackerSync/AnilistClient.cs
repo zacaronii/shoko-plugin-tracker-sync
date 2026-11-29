@@ -241,11 +241,15 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
 
             using (response)
             {
+                // No requests left this minute: hold every request back until AniList resets the count.
+                if (RetryAfterHeader.ExhaustedFor(response, _time, MaxRetryAfter) is { } exhausted)
+                    _gate.PauseFor(exhausted);
+
                 var status = response.StatusCode;
                 if (status is HttpStatusCode.TooManyRequests)
                 {
                     // The gate holds this and every other request back until then.
-                    _gate.PauseFor(RetryAfter(response));
+                    _gate.PauseFor(RetryAfterHeader.Read(response, _time, DefaultRetryAfter, MaxRetryAfter));
                     if (attempt >= MaxAttempts)
                         throw new TrackerException("AniList kept answering 429 Too Many Requests.", isTransient: true);
                     continue;
@@ -292,21 +296,6 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
         }
     }
 
-    private static TimeSpan RetryAfter(HttpResponseMessage response)
-    {
-        var wait = response.Headers.RetryAfter switch
-        {
-            { Delta: { } delta } => delta,
-            { Date: { } date } => date - DateTimeOffset.UtcNow,
-            _ => response.Headers.TryGetValues("Retry-After", out var values) && int.TryParse(values.FirstOrDefault(), out var seconds)
-                ? TimeSpan.FromSeconds(seconds)
-                : DefaultRetryAfter,
-        };
-        if (wait < TimeSpan.FromSeconds(1))
-            wait = TimeSpan.FromSeconds(1);
-        return wait > MaxRetryAfter ? MaxRetryAfter : wait;
-    }
-
     internal static string StatusName(ListStatus status) => status.ToString().ToUpperInvariant();
 
     private static ListStatus? ParseStatus(string? text)
@@ -323,7 +312,8 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
 
 /// <summary>
 /// Spaces a tracker's requests out to a number per minute, for all users
-/// together, and holds every request back after a 429. Each tracker has one.
+/// together, and holds every request back after a 429 or when the tracker
+/// says the minute's requests are used up. Each tracker has one.
 /// </summary>
 public sealed class RequestGate
 {
@@ -333,7 +323,11 @@ public sealed class RequestGate
 
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
-    private readonly SemaphoreSlim _lock = new(1, 1);
+    // One request at a time through the slot reservation.
+    private readonly SemaphoreSlim _turn = new(1, 1);
+
+    // Guards _next, which PauseFor changes from any thread.
+    private readonly Lock _lock = new();
 
     private DateTimeOffset _next = DateTimeOffset.MinValue;
 
@@ -351,34 +345,96 @@ public sealed class RequestGate
     }
 
     /// <summary>
-    /// Waits for the next free slot.
+    /// Waits for the next free slot. A pause asked for while waiting is
+    /// waited out too.
     /// </summary>
     public async Task WaitAsync(CancellationToken cancellationToken)
     {
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var now = _time.GetUtcNow();
-            if (_next > now)
-                await _delay(_next - now, cancellationToken).ConfigureAwait(false);
-            var rpm = Math.Clamp(_requestsPerMinute(), 1, 90);
-            _next = Max(_next, _time.GetUtcNow()) + TimeSpan.FromSeconds(60.0 / rpm);
+            DateTimeOffset? waitedFor = null;
+            while (true)
+            {
+                TimeSpan wait;
+                lock (_lock)
+                {
+                    var now = _time.GetUtcNow();
+                    wait = _next - now;
+                    // Free now, or waited for the slot and no pause came in meanwhile.
+                    if (wait <= TimeSpan.Zero || waitedFor is { } waited && _next <= waited)
+                    {
+                        var rpm = Math.Clamp(_requestsPerMinute(), 1, 90);
+                        _next = (now > _next ? now : _next) + TimeSpan.FromSeconds(60.0 / rpm);
+                        return;
+                    }
+
+                    waitedFor = _next;
+                }
+
+                await _delay(wait, cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
-            _lock.Release();
+            _turn.Release();
         }
     }
 
     /// <summary>
     /// Holds every request back for a while, after the tracker asked for it.
+    /// Safe from any thread; the longest pause wins.
     /// </summary>
     public void PauseFor(TimeSpan wait)
     {
-        var until = _time.GetUtcNow() + wait;
-        if (until > _next)
-            _next = until;
+        lock (_lock)
+        {
+            var until = _time.GetUtcNow() + wait;
+            if (until > _next)
+                _next = until;
+        }
+    }
+}
+
+/// <summary>
+/// Reads how long a tracker asked to wait.
+/// </summary>
+internal static class RetryAfterHeader
+{
+    /// <summary>
+    /// The wait a 429 asks for: Retry-After as seconds or as an HTTP date,
+    /// else <paramref name="fallback"/>; at least a second, at most
+    /// <paramref name="max"/>.
+    /// </summary>
+    public static TimeSpan Read(HttpResponseMessage response, TimeProvider time, TimeSpan fallback, TimeSpan max)
+    {
+        var wait = response.Headers.RetryAfter switch
+        {
+            { Delta: { } delta } => delta,
+            { Date: { } date } => date - time.GetUtcNow(),
+            _ => response.Headers.TryGetValues("Retry-After", out var values) && int.TryParse(values.FirstOrDefault(), out var seconds)
+                ? TimeSpan.FromSeconds(seconds)
+                : fallback,
+        };
+        if (wait < TimeSpan.FromSeconds(1))
+            wait = TimeSpan.FromSeconds(1);
+        return wait > max ? max : wait;
     }
 
-    private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+    /// <summary>
+    /// AniList's X-RateLimit-Remaining: when it says none are left, the wait
+    /// until X-RateLimit-Reset (a Unix time), else a minute; <c>null</c> when
+    /// requests are left or the header is missing.
+    /// </summary>
+    public static TimeSpan? ExhaustedFor(HttpResponseMessage response, TimeProvider time, TimeSpan max)
+    {
+        if (!response.Headers.TryGetValues("X-RateLimit-Remaining", out var values) || !int.TryParse(values.FirstOrDefault(), out var remaining) || remaining > 0)
+            return null;
+        var wait = TimeSpan.FromMinutes(1);
+        if (response.Headers.TryGetValues("X-RateLimit-Reset", out var reset) && long.TryParse(reset.FirstOrDefault(), out var unix))
+            wait = DateTimeOffset.FromUnixTimeSeconds(unix) - time.GetUtcNow();
+        if (wait < TimeSpan.FromSeconds(1))
+            wait = TimeSpan.FromSeconds(1);
+        return wait > max ? max : wait;
+    }
 }

@@ -215,7 +215,8 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 var status = response.StatusCode;
                 if (status is HttpStatusCode.TooManyRequests)
                 {
-                    _gate.PauseFor(response.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero ? (delta > AnilistClient.MaxRetryAfter ? AnilistClient.MaxRetryAfter : delta) : AnilistClient.DefaultRetryAfter);
+                    // Retry-After as seconds or as an HTTP date.
+                    _gate.PauseFor(RetryAfterHeader.Read(response, _time, AnilistClient.DefaultRetryAfter, AnilistClient.MaxRetryAfter));
                     if (attempt >= AnilistClient.MaxAttempts)
                         throw new TrackerException("MyAnimeList kept answering 429 Too Many Requests.", isTransient: true);
                     continue;

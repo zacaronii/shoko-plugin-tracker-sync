@@ -243,4 +243,69 @@ public class ClientTests
         var wait = Assert.Single(waits);
         Assert.InRange(wait.TotalSeconds, 1.5, 2.0);
     }
+
+    [Fact]
+    public void AnilistLimit_Defaults25_CappedAt30()
+    {
+        Assert.Equal(25, new TrackerSyncConfiguration().RequestsPerMinute);
+        Assert.Equal(25, new TrackerSyncConfiguration().AnilistRequestsPerMinute);
+        Assert.Equal(30, new TrackerSyncConfiguration { RequestsPerMinute = 90 }.AnilistRequestsPerMinute);
+    }
+
+    [Fact]
+    public async Task Gate_PauseAskedWhileWaiting_IsWaitedOutToo()
+    {
+        var clock = new ManualClock();
+        var waits = new List<TimeSpan>();
+        RequestGate? gate = null;
+        gate = new RequestGate(() => 30, clock, (wait, _) =>
+        {
+            // Another request got a 429 while this one waited for its slot.
+            if (waits.Count is 0)
+                gate!.PauseFor(TimeSpan.FromSeconds(10));
+            waits.Add(wait);
+            clock.Now += wait;
+            return Task.CompletedTask;
+        });
+        var start = clock.Now;
+        await gate.WaitAsync(TestContext.Current.CancellationToken);
+        await gate.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.True(clock.Now - start >= TimeSpan.FromSeconds(10), $"waited only {clock.Now - start}");
+    }
+
+    [Fact]
+    public async Task Gate_ConcurrentPauses_TheLongestWins()
+    {
+        var clock = new ManualClock();
+        TimeSpan? waited = null;
+        var gate = new RequestGate(() => 30, clock, (wait, _) => { waited ??= wait; clock.Now += wait; return Task.CompletedTask; });
+        await gate.WaitAsync(TestContext.Current.CancellationToken);
+        Parallel.For(1, 2001, i => gate.PauseFor(TimeSpan.FromMilliseconds(i * 10)));
+        await gate.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(TimeSpan.FromSeconds(20), waited);
+    }
+
+    [Fact]
+    public async Task RateLimitRemainingZero_HoldsTheNextRequestUntilTheReset()
+    {
+        var clock = new ManualClock();
+        var waits = new List<TimeSpan>();
+        var fake = new FakeAnilist();
+        var http = new HttpClient(fake);
+        var gate = new RequestGate(() => 90, clock, (wait, _) => { waits.Add(wait); clock.Now += wait; return Task.CompletedTask; });
+        var client = new AnilistClient(() => http, gate, Make.NoDelay, clock);
+        fake.Media[100] = new() { Episodes = 12 };
+        fake.Interjections.Enqueue(() =>
+        {
+            var response = FakeAnilist.Json("""{"data":{"Media":{"id":100,"episodes":12,"status":"FINISHED","mediaListEntry":null}}}""");
+            response.Headers.Add("X-RateLimit-Remaining", "0");
+            response.Headers.Add("X-RateLimit-Reset", (clock.Now + TimeSpan.FromSeconds(42)).ToUnixTimeSeconds().ToString());
+            return response;
+        });
+
+        await client.GetMediaAsync(FakeAnilist.Token, 100, TestContext.Current.CancellationToken);
+        await client.GetMediaAsync(FakeAnilist.Token, 100, TestContext.Current.CancellationToken);
+
+        Assert.Equal(TimeSpan.FromSeconds(42), Assert.Single(waits));
+    }
 }

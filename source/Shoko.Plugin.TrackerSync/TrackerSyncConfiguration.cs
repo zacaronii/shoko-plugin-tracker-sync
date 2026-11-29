@@ -46,8 +46,8 @@ public class TrackerSyncConfiguration : IPluginConfiguration
     /// <summary>
     /// The most AniList requests sent per minute, for all users together.
     /// </summary>
-    [Display(Name = "AniList requests per minute", Description = "AniList allows about 90 a minute and sometimes fewer; 30 is polite. Shared by all users.")]
-    [Range(1, 90)]
+    [Display(Name = "AniList requests per minute", Description = "Shared by all users. AniList's limit is 90 a minute but often lowered to 30; the plugin uses at most 30, and 25 by default. AniList's Retry-After and X-RateLimit-Remaining are honoured on top.")]
+    [Range(1, MaxRequestsPerMinute)]
     [DefaultValue(DefaultRequestsPerMinute)]
     public int RequestsPerMinute { get; set; } = DefaultRequestsPerMinute;
 
@@ -158,7 +158,16 @@ public class TrackerSyncConfiguration : IPluginConfiguration
 
     internal const int DefaultMappingsRefreshHours = 24;
 
-    internal const int DefaultRequestsPerMinute = 30;
+    internal const int DefaultRequestsPerMinute = 25;
+
+    internal const int MaxRequestsPerMinute = 30;
+
+    /// <summary>
+    /// The AniList limit in force: the setting, capped at
+    /// <see cref="MaxRequestsPerMinute"/> (a value saved before the cap is
+    /// brought down to it).
+    /// </summary>
+    internal int AnilistRequestsPerMinute => Math.Clamp(RequestsPerMinute, 1, MaxRequestsPerMinute);
 
     internal const int DefaultDebounceSeconds = 15;
 

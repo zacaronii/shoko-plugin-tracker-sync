@@ -189,6 +189,27 @@ public class MalClientTests
     }
 
     [Fact]
+    public async Task TooManyRequests_RetryAfterAsAnHttpDate_IsHonoured()
+    {
+        var clock = new ManualClock();
+        var waits = new List<TimeSpan>();
+        var fake = new FakeMal();
+        var http = new HttpClient(fake);
+        var gate = new RequestGate(() => 60, clock, (wait, _) => { waits.Add(wait); clock.Now += wait; return Task.CompletedTask; });
+        var client = new MalClient(() => http, gate, Make.NoDelay, clock);
+        fake.Media[5100] = new() { Episodes = 12 };
+        fake.Interjections.Enqueue(() =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            response.Headers.TryAddWithoutValidation("Retry-After", (clock.Now + TimeSpan.FromSeconds(30)).ToString("R"));
+            return response;
+        });
+
+        Assert.NotNull(await client.GetMediaAsync(FakeMal.Token, 5100, TestContext.Current.CancellationToken));
+        Assert.Contains(TimeSpan.FromSeconds(30), waits);
+    }
+
+    [Fact]
     public async Task Gate_SpacesMalRequestsAboutOneASecond()
     {
         var clock = new ManualClock();

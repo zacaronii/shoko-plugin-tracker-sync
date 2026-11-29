@@ -67,7 +67,7 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
         serviceCollection.AddSingleton(provider =>
         {
             var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
-            return new RequestGate(() => config.Load().RequestsPerMinute, TimeProvider.System);
+            return new RequestGate(() => config.Load().AnilistRequestsPerMinute, TimeProvider.System);
         });
 
         serviceCollection.AddSingleton(provider =>
