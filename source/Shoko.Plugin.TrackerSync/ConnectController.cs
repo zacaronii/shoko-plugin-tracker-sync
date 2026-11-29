@@ -398,21 +398,8 @@ internal static class ConnectPages
               if (get("Connected")) { var d = el("button", "Disconnect"); d.addEventListener("click", function () { disconnect(get("Tracker")); }); card.appendChild(d); }
               list.appendChild(card);
             });
-            fitFrame();
           }
           var clientsShownOnce = false;
-          // Shoko's Web UI shows this page in a fixed-size frame of the same site; grow the
-          // frame to the page so only the Web UI scrolls. Falls back to scrolling if that fails.
-          function fitFrame() {
-            try {
-              var f = window.frameElement;
-              if (!f) return;
-              f.style.height = Math.ceil(document.documentElement.scrollHeight) + "px";
-              document.documentElement.style.overflow = "hidden";
-            } catch (e) {}
-          }
-          try { new ResizeObserver(fitFrame).observe(document.body); } catch (e) {}
-          document.getElementById("clientsDetails").addEventListener("toggle", fitFrame);
           function loadClients() {
             fetch(base + "/clients", { headers: { "apikey": key, "Accept": "application/json" }, credentials: "same-origin" }).then(function (r) {
               if (!r.ok) return null;
@@ -432,7 +419,6 @@ internal static class ConnectPages
               document.getElementById("clientsSummary").innerHTML = ready ? "<strong>API clients</strong> <span class=\"muted\">saved (click to edit)</span>" : "<strong>API clients</strong>";
               if (ready && !clientsShownOnce) document.getElementById("clientsDetails").open = false;
               clientsShownOnce = true;
-              fitFrame();
             }).catch(function () { document.getElementById("help").hidden = false; });
           }
           document.getElementById("copyCallback").addEventListener("click", function () {
