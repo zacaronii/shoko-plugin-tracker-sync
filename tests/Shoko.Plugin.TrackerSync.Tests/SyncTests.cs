@@ -128,6 +128,19 @@ public class SyncServiceTests
     }
 
     [Fact]
+    public async Task ShokoLinksTheFirstCour_SecondCourEpisodeIsSentToTheSecondEntry()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[300] = new() { Episodes = 12, Status = "COMPLETED", Progress = 12 };
+        fake.Media[301] = new() { Episodes = 12 };
+
+        var outcome = await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(30, Enumerable.Range(1, 13), 13, links: [300]), TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.Sent], outcome);
+        Assert.Equal(1, fake.Media[301].Progress);
+    }
+
+    [Fact]
     public async Task MappedIDMissingOnAnilist()
     {
         var (client, _) = Make.Client();

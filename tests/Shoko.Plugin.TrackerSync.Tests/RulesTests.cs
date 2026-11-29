@@ -193,4 +193,22 @@ public class TargetTests
         var mapped = new[] { new MappingTarget(1, 1, 12, 1), new MappingTarget(2, 13, null, 1) };
         Assert.Equal(mapped, SyncRules.ResolveTargets([], mapped, useShokoLinks: true));
     }
+
+    [Fact]
+    public void ShokoLinksFirstCourOnly_SecondCourComesFromTheMapping()
+    {
+        var mapped = new[] { new MappingTarget(1, 1, 12, 1), new MappingTarget(2, 13, null, 1) };
+        var targets = SyncRules.ResolveTargets([1], mapped, useShokoLinks: true, triggerEpisode: 13);
+        Assert.Contains(new MappingTarget(2, 13, null, 1), targets);
+        // Inside the linked cour, only Shoko's link counts.
+        Assert.Equal([new MappingTarget(1, 1, 12, 1)], SyncRules.ResolveTargets([1], mapped, useShokoLinks: true, triggerEpisode: 5));
+    }
+
+    [Fact]
+    public void ShokoLinksTwo_MappingCoversOnlyOne_TheMappingFillsTheRest()
+    {
+        var mapped = new[] { new MappingTarget(1, 1, 12, 1), new MappingTarget(3, 13, null, 1) };
+        var targets = SyncRules.ResolveTargets([1, 2], mapped, useShokoLinks: true, triggerEpisode: 13);
+        Assert.Equal([new MappingTarget(3, 13, null, 1)], targets.Where(t => t.Contains(13)));
+    }
 }

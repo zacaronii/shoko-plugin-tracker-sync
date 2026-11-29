@@ -48,12 +48,15 @@ public static class SyncRules
     /// <summary>
     /// The AniList targets for a series: Shoko's own AniList links first
     /// (refined by the mapping file's episode ranges when it has them), else
-    /// the mapping file's targets.
+    /// the mapping file's targets. When the trigger episode is given and none
+    /// of Shoko's linked targets covers it (Shoko links only the first cour,
+    /// say), the mapping file's targets that cover it are merged in.
     /// </summary>
     /// <param name="linkedMediaIDs">Shoko's AniList links for the series.</param>
     /// <param name="mapped">The mapping file's targets for the series' AniDB anime.</param>
     /// <param name="useShokoLinks">Whether Shoko's links are used.</param>
-    public static IReadOnlyList<MappingTarget> ResolveTargets(IReadOnlyList<int> linkedMediaIDs, IReadOnlyList<MappingTarget> mapped, bool useShokoLinks)
+    /// <param name="triggerEpisode">The episode whose watch started the sync, when known.</param>
+    public static IReadOnlyList<MappingTarget> ResolveTargets(IReadOnlyList<int> linkedMediaIDs, IReadOnlyList<MappingTarget> mapped, bool useShokoLinks, int? triggerEpisode = null)
     {
         if (useShokoLinks && linkedMediaIDs.Count > 0)
         {
@@ -68,7 +71,11 @@ public static class SyncRules
             }
 
             if (result.Count > 0)
+            {
+                if (triggerEpisode is { } episode && !result.Any(t => t.Contains(episode)))
+                    result.AddRange(mapped.Where(t => t.Contains(episode) && !result.Contains(t)));
                 return result;
+            }
         }
 
         return mapped;

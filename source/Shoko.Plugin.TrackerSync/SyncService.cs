@@ -132,7 +132,7 @@ public sealed class SyncService
         var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, cancellationToken).ConfigureAwait(false);
         // Shoko's links come from the AniList metadata plugin, so they only name AniList entries.
         var linked = _client.ID == TrackerIDs.Anilist ? snapshot.LinkedMediaIDs : [];
-        var targets = SyncRules.ResolveTargets(linked, mapped, config.UseShokoLinks)
+        var targets = SyncRules.ResolveTargets(linked, mapped, config.UseShokoLinks, snapshot.TriggerEpisodeNumber)
             .Where(t => t.Contains(snapshot.TriggerEpisodeNumber))
             .ToList();
         if (targets.Count is 0)
