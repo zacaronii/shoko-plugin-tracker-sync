@@ -284,7 +284,7 @@ public class MalRefreshTests
         var saved = store.Get(1);
         Assert.Null(saved.MalAccessToken);
         Assert.Null(saved.MalRefreshToken);
-        Assert.Contains("Disconnected", saved.MalStatus);
+        Assert.StartsWith("Reconnect needed", saved.MalStatus);
         Assert.Contains("invalid_grant", saved.MalStatus);
         Assert.Single(fake.TokenRequests);
         Assert.Single(log.Lines, l => l.Contains("disconnected"));
@@ -309,6 +309,61 @@ public class MalRefreshTests
         store.Data[1].MalEnabled = false;
         Assert.Null(await source.GetAccountAsync(User, TestContext.Current.CancellationToken));
         Assert.Empty(fake.Requests);
+    }
+}
+
+public class MalDailyRefreshTests
+{
+    private static (MalTokenRefresher Refresher, FakeMal Fake, MemoryStore Store, ConnectService Connect) Setup()
+    {
+        var clock = new ManualClock();
+        var (client, fake) = MalMake.Client(clock);
+        var store = new MemoryStore();
+        // Alice: connected, token fresh for 20 more days. Bob: never connected MAL.
+        store.Data[1] = new() { MalEnabled = false, MalAccessToken = FakeMal.Token, MalRefreshToken = FakeMal.RefreshToken, MalTokenExpiresAt = clock.Now + TimeSpan.FromDays(20) };
+        store.Data[2] = new() { AccessToken = "anilist-only" };
+        var config = MalMake.Config();
+        var source = new MalAccountSource(client, store, () => config, clock, NullLogger.Instance);
+        var users = new Moq.Mock<Shoko.Abstractions.User.Services.IUserService>();
+        users.Setup(u => u.GetUsers()).Returns([MalMake.User(1, "alice"), MalMake.User(2, "bob")]);
+        var connect = new ConnectService([client], () => config, store, _ => null, clock, NullLogger.Instance);
+        return (new MalTokenRefresher(users.Object, source, clock, NullLogger.Instance), fake, store, connect);
+    }
+
+    [Fact]
+    public async Task ConnectedUsers_AreRefreshed_WithoutASync_AndTheRotatedTokenIsSaved()
+    {
+        var (refresher, fake, store, _) = Setup();
+
+        Assert.Equal(1, await refresher.RefreshAllAsync(TestContext.Current.CancellationToken));
+
+        Assert.Single(fake.TokenRequests);
+        Assert.Equal((FakeMal.NewToken, FakeMal.NewRefreshToken), (store.Get(1).MalAccessToken, store.Get(1).MalRefreshToken));
+        Assert.Null(store.Get(2).MalAccessToken);
+    }
+
+    [Fact]
+    public async Task RefusedRefresh_ShowsReconnectNeeded()
+    {
+        var (refresher, fake, store, connect) = Setup();
+        fake.ValidRefreshToken = "revoked";
+
+        Assert.Equal(0, await refresher.RefreshAllAsync(TestContext.Current.CancellationToken));
+
+        var mal = connect.GetConnections(MalMake.User(1, "alice")).Single();
+        Assert.False(mal.Connected);
+        Assert.StartsWith("Reconnect needed", mal.Status);
+    }
+
+    [Fact]
+    public async Task PassingFailure_KeepsTheTokens_AndNeverThrows()
+    {
+        var (refresher, fake, store, _) = Setup();
+        fake.TokenInterjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.BadGateway));
+
+        Assert.Equal(0, await refresher.RefreshAllAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(FakeMal.RefreshToken, store.Get(1).MalRefreshToken);
+        Assert.Null(store.Get(1).MalStatus);
     }
 }
 

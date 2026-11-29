@@ -160,6 +160,23 @@ public sealed class MalAccountSource
     }
 
     /// <summary>
+    /// Refreshes a connected user's tokens now, whatever their expiry, so
+    /// the refresh token never goes stale between syncs. A refusal
+    /// disconnects the user ("reconnect needed"); a passing failure keeps
+    /// the tokens.
+    /// </summary>
+    /// <returns>Whether new tokens were saved.</returns>
+    /// <exception cref="TrackerException">The refresh failed for a passing reason.</exception>
+    public async Task<bool> RefreshNowAsync(IUser user, CancellationToken cancellationToken)
+    {
+        var settings = Load(user);
+        if (settings is null || string.IsNullOrWhiteSpace(settings.MalRefreshToken))
+            return false;
+        var refreshed = await RefreshAsync(user, settings.MalRefreshToken, cancellationToken).ConfigureAwait(false);
+        return refreshed is { MalAccessToken.Length: > 0 } && refreshed.MalRefreshToken != settings.MalRefreshToken;
+    }
+
+    /// <summary>
     /// The user's MyAnimeList "live since", recorded now when MyAnimeList is
     /// live with none recorded; <c>null</c> when it is not live.
     /// </summary>
@@ -196,6 +213,8 @@ public sealed class MalAccountSource
                 return null;
             }
 
+            // One save holds the new access token, the rotated refresh token and the expiry together:
+            // MyAnimeList stops taking the old refresh token once it hands out a new one.
             _store.Update(user, c =>
             {
                 c.MalAccessToken = tokens.AccessToken;
@@ -220,7 +239,7 @@ public sealed class MalAccountSource
             c.MalAccessToken = null;
             c.MalRefreshToken = null;
             c.MalTokenExpiresAt = null;
-            c.MalStatus = $"Disconnected {_time.GetUtcNow():u}: {reason}";
+            c.MalStatus = $"Reconnect needed ({_time.GetUtcNow():u}): {reason}";
         });
         _logger.LogWarning("MyAnimeList is disconnected for {User}: {Reason}", user.Username, reason);
     }

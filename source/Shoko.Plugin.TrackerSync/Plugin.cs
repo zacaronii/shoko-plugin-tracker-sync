@@ -129,14 +129,25 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             var store = provider.GetRequiredService<IUserSettingsStore>();
             var anilist = new SyncService(provider.GetRequiredService<AnilistClient>(), mappings, () => config.Load(), provider.GetRequiredService<ILogger<SyncService>>());
             var mal = new SyncService(provider.GetRequiredService<MalClient>(), mappings, () => config.Load(), provider.GetRequiredService<ILogger<SyncService>>());
-            var malAccounts = new MalAccountSource(provider.GetRequiredService<MalClient>(), store, () => config.Load(), TimeProvider.System, provider.GetRequiredService<ILogger<MalAccountSource>>());
+            var malAccounts = provider.GetRequiredService<MalAccountSource>();
             return new TrackerLanes([
                 SyncQueue.AnilistLane(anilist, store, () => config.Load(), provider.GetRequiredService<ILogger<SyncQueue>>()),
                 SyncQueue.MalLane(mal, malAccounts),
             ], provider.GetRequiredService<PluginStateStore>());
         });
 
+        serviceCollection.AddSingleton(provider =>
+        {
+            var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
+            return new MalAccountSource(provider.GetRequiredService<MalClient>(), provider.GetRequiredService<IUserSettingsStore>(), () => config.Load(), TimeProvider.System, provider.GetRequiredService<ILogger<MalAccountSource>>());
+        });
+
         serviceCollection.AddHostedService<SyncQueue>();
+        serviceCollection.AddHostedService(provider => new MalTokenRefresher(
+            provider.GetRequiredService<IUserService>(),
+            provider.GetRequiredService<MalAccountSource>(),
+            TimeProvider.System,
+            provider.GetRequiredService<ILogger<MalTokenRefresher>>()));
     }
 
     private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
