@@ -3,11 +3,18 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
 namespace Shoko.Plugin.TrackerSync;
+
+/// <summary>
+/// No mapping file could be had at all (the first download failed and there
+/// is no cached copy). Transient: the sync is tried again later.
+/// </summary>
+public sealed class MappingsUnavailableException(string message) : TrackerException(message, isTransient: true);
 
 /// <summary>
 /// Finds the AniList targets of an AniDB anime in the mapping file.
@@ -38,7 +45,9 @@ public interface IMappingSource
 /// <summary>
 /// Keeps the mapping file in the plugin's cache folder, downloads it again
 /// once it is older than the configured age, and keeps the old copy when a
-/// download fails. Never throws for a lookup.
+/// download fails. A lookup throws only <see cref="MappingsUnavailableException"/>,
+/// when no mapping file could be had at all, so the sync is retried rather
+/// than taken for an unmapped series.
 /// </summary>
 public sealed class MappingStore : IMappingSource
 {
@@ -48,6 +57,9 @@ public sealed class MappingStore : IMappingSource
     public const string HttpClientName = "tracker-sync-mappings";
 
     private static readonly TimeSpan FailedDownloadBackoff = TimeSpan.FromMinutes(30);
+
+    // With no mapping file at all, the next download is tried sooner.
+    internal static readonly TimeSpan NothingLoadedBackoff = TimeSpan.FromMinutes(2);
 
     private readonly IHttpClientFactory _httpClients;
 
@@ -95,30 +107,34 @@ public sealed class MappingStore : IMappingSource
     /// <inheritdoc/>
     public async Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, EpisodeScope scope, CancellationToken cancellationToken)
     {
+        AnimeMappings? mappings;
         try
         {
-            var mappings = await EnsureLoaded(cancellationToken).ConfigureAwait(false);
-            return provider == TrackerIDs.MyAnimeList ? _malMappings.Get(anidbAnimeID, scope) : mappings.Get(anidbAnimeID, scope);
+            mappings = await EnsureLoaded(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Unable to read the AniList mappings.");
-            return [];
+            _logger.LogWarning(ex, "Unable to read the mappings.");
+            mappings = _mappings;
         }
+
+        if (mappings is null)
+            throw new MappingsUnavailableException("The anibridge mappings are not loaded yet (the download failed and there is no cached copy).");
+        return provider == TrackerIDs.MyAnimeList ? _malMappings.Get(anidbAnimeID, scope) : mappings.Get(anidbAnimeID, scope);
     }
 
-    private async Task<AnimeMappings> EnsureLoaded(CancellationToken cancellationToken)
+    private async Task<AnimeMappings?> EnsureLoaded(CancellationToken cancellationToken)
     {
         var now = _time.GetUtcNow();
-        if (_mappings is { } current && now < _nextCheck)
-            return current;
+        if (now < _nextCheck)
+            return _mappings;
 
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             now = _time.GetUtcNow();
-            if (_mappings is { } loaded && now < _nextCheck)
-                return loaded;
+            if (now < _nextCheck)
+                return _mappings;
 
             var config = _config();
             var maxAge = TimeSpan.FromHours(Math.Max(1, config.MappingsRefreshHours));
@@ -138,9 +154,20 @@ public sealed class MappingStore : IMappingSource
                 return _mappings;
             }
 
-            // Keep what there is and try again later.
-            _mappings ??= file.Exists ? ReadFile() : AnimeMappings.Empty;
-            _nextCheck = now + FailedDownloadBackoff;
+            // Keep what there is and try again later; sooner when there is nothing.
+            if (_mappings is null && file.Exists)
+            {
+                try
+                {
+                    _mappings = ReadFile();
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "The cached mappings file could not be read.");
+                }
+            }
+
+            _nextCheck = now + (_mappings is null ? NothingLoadedBackoff : FailedDownloadBackoff);
             return _mappings;
         }
         finally

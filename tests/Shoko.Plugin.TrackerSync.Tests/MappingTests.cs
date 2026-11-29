@@ -200,8 +200,17 @@ public class MappingTests
             var store = new MappingStore(factory.Object, () => new TrackerSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
             Assert.NotEmpty(await store.GetAsync(10, TestContext.Current.CancellationToken));
 
-            var empty = new MappingStore(factory.Object, () => new TrackerSyncConfiguration(), Path.Combine(folder.FullName, "none.json"), TimeProvider.System, NullLogger.Instance);
-            Assert.Empty(await empty.GetAsync(10, TestContext.Current.CancellationToken));
+            // No file and no download: not "unmapped" but "not loaded", which is transient.
+            var clock = new ManualClock();
+            var empty = new MappingStore(factory.Object, () => new TrackerSyncConfiguration(), Path.Combine(folder.FullName, "none.json"), clock, NullLogger.Instance);
+            var ex = await Assert.ThrowsAsync<MappingsUnavailableException>(() => empty.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.True(ex.IsTransient);
+            await Assert.ThrowsAsync<MappingsUnavailableException>(() => empty.GetAsync(10, TestContext.Current.CancellationToken));
+
+            // A later download that works is picked up soon.
+            factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(new LambdaHandler(_ => FakeAnilist.Json(Sample))));
+            clock.Now += MappingStore.NothingLoadedBackoff;
+            Assert.NotEmpty(await empty.GetAsync(10, TestContext.Current.CancellationToken));
         }
         finally
         {

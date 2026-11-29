@@ -415,6 +415,38 @@ public class QueueTests
     }
 
     [Fact]
+    public async Task MappingsNotLoaded_IsRetried_NotDropped()
+    {
+        var config = new TrackerSyncConfiguration { DebounceSeconds = 0 };
+        var shoko = new FakeShoko();
+        var (client, anilist) = Make.Client();
+        anilist.Media[100] = new() { Episodes = 3 };
+        var mappings = new FlakyMappings(failures: 1, [MappingTarget.Identity(100)]);
+        var clock = new ManualClock();
+        shoko.Clock = clock;
+        var own = Make.Settings();
+        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, _ => own, () => config, Make.Sync(client, mappings, config), clock, NullLogger.Instance);
+        shoko.Watch(11);
+        queue.OnEpisodeUserDataSaved(null, shoko.Saved(11));
+
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1, queue.PendingCount);
+        Assert.Equal(0, anilist.Media[100].Progress);
+
+        clock.Now += SyncQueue.RetryDelay;
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1, anilist.Media[100].Progress);
+    }
+
+    private sealed class FlakyMappings(int failures, IReadOnlyList<MappingTarget> targets) : IMappingSource
+    {
+        private int _failures = failures;
+
+        public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, CancellationToken cancellationToken)
+            => _failures-- > 0 ? throw new MappingsUnavailableException("not loaded") : Task.FromResult(targets);
+    }
+
+    [Fact]
     public async Task BrokenShoko_NeverThrows()
     {
         var (queue, _, _, shoko) = Setup(Make.Settings(), new TrackerSyncConfiguration { DebounceSeconds = 0 });
