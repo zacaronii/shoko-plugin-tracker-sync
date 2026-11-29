@@ -312,6 +312,41 @@ public class ConnectTests
         Assert.Single(status.Recent!);
     }
 
+    [Fact]
+    public void ClientsEndpoints_NonAdmin_Is403()
+    {
+        var w = Setup();
+        var controller = Controller(w, Http(), admin: false);
+        Assert.IsType<ForbidResult>(controller.GetClients().Result);
+        Assert.IsType<ForbidResult>(controller.SaveClients(new ClientSettingsUpdate { AnilistClientID = "evil", CallbackBaseUrl = "https://evil.example" }));
+        Assert.Equal("4242", w.Config.AnilistClientID);
+    }
+
+    [Fact]
+    public void Endpoints_WithoutAShokoUser_Are401()
+    {
+        var w = Setup();
+        var http = Http();
+        var controller = Controller(w, http);
+        http.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity());
+        Assert.IsType<UnauthorizedResult>(controller.GetClients().Result);
+        Assert.IsType<UnauthorizedResult>(controller.GetStatus().Result);
+        Assert.IsType<UnauthorizedResult>(controller.Start("anilist").Result);
+        Assert.IsType<UnauthorizedResult>(controller.SetExclusion(new ExclusionChange { AnidbID = 1 }));
+    }
+
+    [Theory]
+    [InlineData("http", "shoko.lan:8111", "", "http://shoko.lan:8111/plugin/tracker-sync/callback")]
+    [InlineData("https", "shoko.example.test", "", "https://shoko.example.test/plugin/tracker-sync/callback")]
+    [InlineData("https", "example.test", "/shoko", "https://example.test/shoko/plugin/tracker-sync/callback")]
+    public void CallbackUrl_IsBuiltFromTheHostHeader(string scheme, string host, string pathBase, string expected)
+    {
+        var w = Setup();
+        var http = Http(scheme, host);
+        http.Request.PathBase = pathBase;
+        Assert.Equal(expected, Controller(w, http).GetStatus().Value!.CallbackUrl);
+    }
+
     private static ConnectController Controller(World w, DefaultHttpContext http, bool admin = false, RecentSyncLog? recent = null)
     {
         var users = new Moq.Mock<Shoko.Abstractions.User.Services.IUserService>();

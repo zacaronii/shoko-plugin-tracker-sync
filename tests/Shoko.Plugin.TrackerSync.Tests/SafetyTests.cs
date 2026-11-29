@@ -195,6 +195,30 @@ public class SafetyTests
     }
 
     [Fact]
+    public async Task MarkLiveThatThrows_CountsAsLiveNow_SoTheQueuedWatchIsNotSent()
+    {
+        var w = Setup(_ => { }, debounceSeconds: 15);
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 3 };
+        var lane = new TrackerLane(
+            Make.Sync(client, new FakeMappings(new() { [10] = [MappingTarget.Identity(100)] }), logger: w.Log),
+            _ => true,
+            (_, _) => Task.FromResult<TrackerAccount?>(new TrackerAccount(FakeAnilist.Token, DryRun: false, SyncRewatches: false)),
+            MarkLive: (_, _) => throw new InvalidOperationException("settings store down"));
+        var queue = new SyncQueue(w.Shoko.UserData.Object, w.Shoko.Users.Object, w.Shoko.Metadata.Object, () => new TrackerSyncConfiguration { DebounceSeconds = 15 }, [lane], w.Clock, w.Log);
+
+        w.Shoko.Watch(11);
+        queue.OnEpisodeUserDataSaved(null, w.Shoko.Saved(11));
+        w.Clock.Now += TimeSpan.FromSeconds(16);
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+
+        Assert.Empty(fake.Mutations);
+        Assert.Contains(w.Log.Lines, l => l.Contains("Unable to record when AniList went live"));
+        Assert.Contains(w.Log.Lines, l => l.Contains("from before live sync was turned on"));
+        Assert.Equal(0, queue.PendingCount);
+    }
+
+    [Fact]
     public async Task OldWatchReportedAgainAfterTheSwitch_IsDropped()
     {
         var w = Setup(c => Dry(c));
