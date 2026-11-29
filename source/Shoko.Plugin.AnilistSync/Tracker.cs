@@ -78,10 +78,22 @@ public sealed record EntryUpdate(int MediaID, ListStatus? Status = null, int? Pr
 }
 
 /// <summary>
+/// The IDs of the trackers, as used in the mapping file and in routes.
+/// </summary>
+public static class TrackerIDs
+{
+    /// <summary>AniList.</summary>
+    public const string Anilist = "anilist";
+
+    /// <summary>MyAnimeList.</summary>
+    public const string MyAnimeList = "mal";
+}
+
+/// <summary>
 /// The one seam to a list tracker: find an anime by the tracker's ID with the
-/// user's entry, and write progress and status. AniList is the only one so
-/// far (<see cref="AnilistClient"/>); the watch rules and the queue know
-/// nothing else about the tracker.
+/// user's entry, and write progress and status. <see cref="AnilistClient"/>
+/// and <see cref="MalClient"/> implement it; the watch rules and the queue
+/// know nothing else about the tracker.
 /// </summary>
 public interface ITrackerService
 {
@@ -91,9 +103,15 @@ public interface ITrackerService
     string Name { get; }
 
     /// <summary>
+    /// The tracker's ID (<see cref="TrackerIDs"/>), which is also its
+    /// provider prefix in the mapping file.
+    /// </summary>
+    string ID => TrackerIDs.Anilist;
+
+    /// <summary>
     /// Reads an anime and the token owner's entry for it.
     /// </summary>
-    /// <returns>The anime, or <c>null</c> when AniList has no anime with that ID.</returns>
+    /// <returns>The anime, or <c>null</c> when the tracker has no anime with that ID.</returns>
     /// <exception cref="TrackerException">The request failed.</exception>
     Task<TrackerMedia?> GetMediaAsync(string token, int mediaID, CancellationToken cancellationToken);
 
@@ -113,4 +131,23 @@ public class TrackerException(string message, bool isTransient) : Exception(mess
 {
     /// <summary>Whether trying again later may work.</summary>
     public bool IsTransient { get; } = isTransient;
+}
+
+/// <summary>
+/// The tracker refused the access token. Not transient: a refresh or a new
+/// connection is needed.
+/// </summary>
+/// <param name="message">What failed.</param>
+public class TrackerAuthException(string message) : TrackerException(message, isTransient: false);
+
+/// <summary>
+/// One user's account on one tracker, as a sync needs it.
+/// </summary>
+/// <param name="Token">The access token. Never logged.</param>
+/// <param name="DryRun">Read and log, but send nothing.</param>
+/// <param name="SyncRewatches">Whether rewatches are synced.</param>
+public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches)
+{
+    /// <inheritdoc/>
+    public override string ToString() => $"TrackerAccount {{ DryRun = {DryRun}, SyncRewatches = {SyncRewatches} }}";
 }

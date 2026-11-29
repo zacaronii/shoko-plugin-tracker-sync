@@ -19,6 +19,13 @@ public interface IMappingSource
     /// the anime is not mapped or no mapping file could be had.
     /// </summary>
     Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The targets on one tracker (<see cref="TrackerIDs"/>) of an AniDB
+    /// anime's regular episodes; empty when there are none.
+    /// </summary>
+    Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, CancellationToken cancellationToken)
+        => provider == TrackerIDs.Anilist ? GetAsync(anidbAnimeID, cancellationToken) : Task.FromResult<IReadOnlyList<MappingTarget>>([]);
 }
 
 /// <summary>
@@ -49,6 +56,8 @@ public sealed class MappingStore : IMappingSource
 
     private AnimeMappings? _mappings;
 
+    private AnimeMappings _malMappings = AnimeMappings.Empty;
+
     private DateTimeOffset _nextCheck = DateTimeOffset.MinValue;
 
     /// <summary>
@@ -69,12 +78,16 @@ public sealed class MappingStore : IMappingSource
     }
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, CancellationToken cancellationToken)
+        => GetAsync(anidbAnimeID, TrackerIDs.Anilist, cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, CancellationToken cancellationToken)
     {
         try
         {
             var mappings = await EnsureLoaded(cancellationToken).ConfigureAwait(false);
-            return mappings.Get(anidbAnimeID);
+            return provider == TrackerIDs.MyAnimeList ? _malMappings.Get(anidbAnimeID) : mappings.Get(anidbAnimeID);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -110,7 +123,7 @@ public sealed class MappingStore : IMappingSource
             {
                 _mappings = ReadFile();
                 _nextCheck = now + maxAge;
-                _logger.LogInformation("Downloaded the AniList mappings: {Count} AniDB anime mapped.", _mappings.Count);
+                _logger.LogInformation("Downloaded the mappings: {Count} AniDB anime mapped to AniList, {MalCount} to MyAnimeList.", _mappings.Count, _malMappings.Count);
                 return _mappings;
             }
 
@@ -125,8 +138,11 @@ public sealed class MappingStore : IMappingSource
         }
     }
 
+    // Reads both providers; the MAL half is kept beside the AniList half.
     private AnimeMappings ReadFile()
     {
+        using (var mal = File.OpenRead(_cacheFile))
+            _malMappings = AnimeMappings.Parse(mal, TrackerIDs.MyAnimeList);
         using var stream = File.OpenRead(_cacheFile);
         return AnimeMappings.Parse(stream);
     }

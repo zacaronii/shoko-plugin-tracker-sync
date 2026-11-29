@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config;
+using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Plugin;
+using Shoko.Abstractions.Plugin.Enums;
+using Shoko.Abstractions.Plugin.Models;
+using Shoko.Abstractions.User.Services;
 
 namespace Shoko.Plugin.AnilistSync;
 
@@ -18,13 +23,21 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
 {
     private const string UserAgent = "shoko-plugin-anilist-sync";
 
+    /// <summary>
+    /// The Connect page, offered to every signed-in user.
+    /// </summary>
+    public IReadOnlyList<PluginPage> GetPages() =>
+    [
+        new() { Name = "Connect AniList and MyAnimeList", Url = "/plugin/anilist-sync/connect", Visibility = PluginPageVisibility.Authenticated, CanEmbed = true },
+    ];
+
     /// <inheritdoc/>
     public static void RegisterServices(IServiceCollection serviceCollection, IApplicationPaths applicationPaths)
     {
         serviceCollection.AddUserConfiguration<Plugin, AnilistSyncUserConfiguration>(AnilistSyncUserConfiguration.ID, options =>
         {
             options.Name = "AniList Sync";
-            options.Description = "Your AniList access token, and whether your watches are sent to AniList.";
+            options.Description = "Your AniList and MyAnimeList tokens (set by the Connect page), and whether your watches are sent to each.";
         });
 
         serviceCollection
@@ -43,16 +56,51 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
             })
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All });
 
+        serviceCollection
+            .AddHttpClient(MalClient.HttpClientName, client =>
+            {
+                client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue(UserAgent, Version));
+                client.Timeout = TimeSpan.FromSeconds(30);
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All, PooledConnectionLifetime = TimeSpan.FromMinutes(2) });
+
         serviceCollection.AddSingleton(provider =>
         {
             var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
             return new RequestGate(() => config.Load().RequestsPerMinute, TimeProvider.System);
         });
 
-        serviceCollection.AddSingleton<ITrackerService>(provider =>
+        serviceCollection.AddSingleton(provider =>
         {
             var factory = provider.GetRequiredService<IHttpClientFactory>();
             return new AnilistClient(() => factory.CreateClient(AnilistClient.HttpClientName), provider.GetRequiredService<RequestGate>());
+        });
+
+        serviceCollection.AddSingleton(provider =>
+        {
+            var factory = provider.GetRequiredService<IHttpClientFactory>();
+            var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
+            // MAL's own gate: its limits are not documented, so about one request a second.
+            var gate = new RequestGate(() => config.Load().MalRequestsPerMinute, TimeProvider.System);
+            return new MalClient(() => factory.CreateClient(MalClient.HttpClientName), gate);
+        });
+
+        serviceCollection.AddSingleton<ITrackerService>(provider => provider.GetRequiredService<AnilistClient>());
+
+        serviceCollection.AddSingleton<IUserSettingsStore>(provider => new UserSettingsStore(provider.GetRequiredService<IUserConfigurationService>()));
+
+        serviceCollection.AddSingleton(provider =>
+        {
+            var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
+            var users = provider.GetRequiredService<IUserService>();
+            return new ConnectService(
+                [provider.GetRequiredService<AnilistClient>(), provider.GetRequiredService<MalClient>()],
+                () => config.Load(),
+                provider.GetRequiredService<IUserSettingsStore>(),
+                id => users.GetUserByID(id),
+                TimeProvider.System,
+                provider.GetRequiredService<ILogger<ConnectService>>()
+            );
         });
 
         serviceCollection.AddSingleton<IMappingSource>(provider =>
@@ -71,16 +119,19 @@ public partial class Plugin : IPlugin<AnilistSyncConfiguration>, IPluginServiceR
         serviceCollection.AddSingleton(provider =>
         {
             var config = provider.GetRequiredService<ConfigurationProvider<AnilistSyncConfiguration>>();
-            return new SyncService(
-                provider.GetRequiredService<ITrackerService>(),
-                provider.GetRequiredService<IMappingSource>(),
-                () => config.Load(),
-                provider.GetRequiredService<ILogger<SyncService>>()
-            );
+            var mappings = provider.GetRequiredService<IMappingSource>();
+            var store = provider.GetRequiredService<IUserSettingsStore>();
+            var anilist = new SyncService(provider.GetRequiredService<AnilistClient>(), mappings, () => config.Load(), provider.GetRequiredService<ILogger<SyncService>>());
+            var mal = new SyncService(provider.GetRequiredService<MalClient>(), mappings, () => config.Load(), provider.GetRequiredService<ILogger<SyncService>>());
+            var malAccounts = new MalAccountSource(provider.GetRequiredService<MalClient>(), store, () => config.Load(), TimeProvider.System, provider.GetRequiredService<ILogger<MalAccountSource>>());
+            return new TrackerLanes([
+                SyncQueue.AnilistLane(anilist, store.Load, () => config.Load(), provider.GetRequiredService<ILogger<SyncQueue>>()),
+                SyncQueue.MalLane(mal, malAccounts),
+            ]);
         });
 
         serviceCollection.AddHostedService<SyncQueue>();
     }
 
-    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.2.0";
 }

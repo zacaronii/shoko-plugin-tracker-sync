@@ -28,7 +28,7 @@ public enum SyncOutcome
 }
 
 /// <summary>
-/// Syncs one user's watch state of one series to a tracker (AniList so far).
+/// Syncs one user's watch state of one series to one tracker.
 /// </summary>
 public sealed class SyncService
 {
@@ -52,22 +52,42 @@ public sealed class SyncService
     }
 
     /// <summary>
+    /// The tracker this service syncs to.
+    /// </summary>
+    public ITrackerService Tracker => _client;
+
+    /// <summary>
     /// Works out and sends (or, in a dry run, logs) the tracker update for
-    /// the target the triggering episode falls in.
+    /// the target the triggering episode falls in, with a user's AniList
+    /// settings.
     /// </summary>
     /// <param name="settings">The user's settings.</param>
     /// <param name="username">The Shoko username, for the log.</param>
     /// <param name="snapshot">What the user has watched of the series.</param>
     /// <param name="cancellationToken">Stops the sync.</param>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
-    public async Task<IReadOnlyList<SyncOutcome>> SyncAsync(AnilistUserSettings? settings, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<SyncOutcome>> SyncAsync(AnilistUserSettings? settings, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
+        => SyncAccountAsync(settings is { IsActive: true } ? new TrackerAccount(settings.AccessToken!, settings.DryRun, settings.SyncRewatches) : null, username, snapshot, cancellationToken);
+
+    /// <summary>
+    /// Works out and sends (or, in a dry run, logs) the tracker update for
+    /// the target the triggering episode falls in.
+    /// </summary>
+    /// <param name="account">The user's account on this tracker; <c>null</c> when they have none active.</param>
+    /// <param name="username">The Shoko username, for the log.</param>
+    /// <param name="snapshot">What the user has watched of the series.</param>
+    /// <param name="cancellationToken">Stops the sync.</param>
+    /// <exception cref="TrackerException">A tracker request failed.</exception>
+    public async Task<IReadOnlyList<SyncOutcome>> SyncAccountAsync(TrackerAccount? account, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
     {
-        if (settings is not { IsActive: true })
+        if (account is null || string.IsNullOrWhiteSpace(account.Token))
             return [SyncOutcome.Inactive];
 
         var config = _config();
-        var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, cancellationToken).ConfigureAwait(false);
-        var targets = SyncRules.ResolveTargets(snapshot.LinkedMediaIDs, mapped, config.UseShokoLinks)
+        var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, cancellationToken).ConfigureAwait(false);
+        // Shoko's links come from the AniList metadata plugin, so they only name AniList entries.
+        var linked = _client.ID == TrackerIDs.Anilist ? snapshot.LinkedMediaIDs : [];
+        var targets = SyncRules.ResolveTargets(linked, mapped, config.UseShokoLinks)
             .Where(t => t.Contains(snapshot.TriggerEpisodeNumber))
             .ToList();
         if (targets.Count is 0)
@@ -76,7 +96,7 @@ public sealed class SyncService
             return [SyncOutcome.NoTarget];
         }
 
-        var token = settings.AccessToken!;
+        var token = account.Token;
         var outcomes = new List<SyncOutcome>();
         foreach (var target in targets)
         {
@@ -88,7 +108,7 @@ public sealed class SyncService
                 continue;
             }
 
-            var update = SyncRules.Plan(media, target, snapshot, settings.SyncRewatches);
+            var update = SyncRules.Plan(media, target, snapshot, account.SyncRewatches);
             if (update is null)
             {
                 _logger.LogDebug("{Tracker} {MediaID} is up to date for {User} ({Series}).", _client.Name, target.MediaID, username, snapshot.SeriesName);
@@ -96,7 +116,7 @@ public sealed class SyncService
                 continue;
             }
 
-            if (settings.DryRun)
+            if (account.DryRun)
             {
                 _logger.LogInformation("Dry run for {User}: would send {Tracker} update ({Update}) for {Series} (AniDB {AnidbID}); it has {Current}.", username, _client.Name, update, snapshot.SeriesName, snapshot.AnidbAnimeID, Describe(media));
                 outcomes.Add(SyncOutcome.DryRun);

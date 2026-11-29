@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config;
+using Shoko.Abstractions.UI.Attributes;
+using Shoko.Abstractions.UI.Enums;
 
 namespace Shoko.Plugin.AnilistSync;
 
 /// <summary>
 /// The plugin's server-wide settings, shown under the plugin in Shoko's
-/// settings. Each user's own AniList settings live in
+/// settings. Each user's own tracker settings live in
 /// <see cref="AnilistSyncUserConfiguration"/>; <see cref="Accounts"/> is the
-/// same thing kept here, for servers whose Web UI cannot edit user
+/// AniList half kept here, for servers whose Web UI cannot edit user
 /// configurations yet.
 /// </summary>
 [Display(Name = "AniList Sync")]
@@ -60,8 +64,95 @@ public class AnilistSyncConfiguration : IPluginConfiguration
     /// Per-user AniList settings kept in the plugin settings, keyed by Shoko
     /// username. A user's own user configuration wins over an entry here.
     /// </summary>
-    [Display(Name = "Accounts", Description = "AniList settings per Shoko user, for when the Web UI cannot edit a user's own settings. A user's own 'anilist-sync' user configuration wins over an entry here.")]
+    [Display(Name = "Accounts", Description = "AniList settings per Shoko user, for when the Web UI cannot edit a user's own settings. A user's own 'anilist-sync' user configuration wins over an entry here. The Connect buttons and page always save to the user's own configuration.")]
     public List<AnilistAccount> Accounts { get; set; } = [];
+
+    /// <summary>
+    /// The ID of the AniList API client used by the Connect flow.
+    /// </summary>
+    [SectionName("Connect")]
+    [Display(Name = "AniList client ID", Description = "From anilist.co/settings/developer. The client's redirect URL must be this server's callback, shown on the Connect page: http://YOUR-SHOKO:8111/plugin/anilist-sync/callback")]
+    public string AnilistClientID { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The secret of the AniList API client. Masked by Shoko.
+    /// </summary>
+    [SectionName("Connect")]
+    [Display(Name = "AniList client secret")]
+    [PasswordPropertyText]
+    public string? AnilistClientSecret { get; set; }
+
+    /// <summary>
+    /// The ID of the MyAnimeList API client used by the Connect flow.
+    /// </summary>
+    [SectionName("Connect")]
+    [Display(Name = "MyAnimeList client ID", Description = "From myanimelist.net/apiconfig (App Type: web). Its App Redirect URL must be the same callback as AniList's.")]
+    public string MalClientID { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The secret of the MyAnimeList API client. Masked by Shoko.
+    /// </summary>
+    [SectionName("Connect")]
+    [Display(Name = "MyAnimeList client secret")]
+    [PasswordPropertyText]
+    public string? MalClientSecret { get; set; }
+
+    /// <summary>
+    /// The address the trackers send the browser back to, when it is not the
+    /// address Shoko was opened on.
+    /// </summary>
+    [SectionName("Connect")]
+    [Display(Name = "Callback base address", Description = "Leave empty to use the address Shoko was opened on. Set it (for example http://192.168.1.10:8111) when the registered redirect URL uses another address than the one you open Shoko on.")]
+    public string? CallbackBaseUrl { get; set; }
+
+    /// <summary>
+    /// The most MyAnimeList requests sent per minute, for all users together.
+    /// </summary>
+    [Display(Name = "MyAnimeList requests per minute", Description = "MyAnimeList does not document its limits; 60 (one a second) is gentle. Shared by all users.")]
+    [Range(1, 60)]
+    [DefaultValue(DefaultMalRequestsPerMinute)]
+    public int MalRequestsPerMinute { get; set; } = DefaultMalRequestsPerMinute;
+
+    /// <summary>
+    /// Opens AniList's authorize page for the user pressing the button.
+    /// </summary>
+    [Display(Name = "Connect AniList")]
+    [CustomAction(Theme = DisplayColorTheme.Primary, SectionName = "Connect")]
+    public ConfigurationActionResult ConnectAnilist(ConfigurationActionContext<AnilistSyncConfiguration> context)
+        => StartConnect(context, TrackerIDs.Anilist);
+
+    /// <summary>
+    /// Opens MyAnimeList's authorize page for the user pressing the button.
+    /// </summary>
+    [Display(Name = "Connect MyAnimeList")]
+    [CustomAction(Theme = DisplayColorTheme.Primary, SectionName = "Connect")]
+    public ConfigurationActionResult ConnectMyAnimeList(ConfigurationActionContext<AnilistSyncConfiguration> context)
+        => StartConnect(context, TrackerIDs.MyAnimeList);
+
+    private static ConfigurationActionResult StartConnect(ConfigurationActionContext<AnilistSyncConfiguration> context, string tracker)
+    {
+        if (context.User is not { } user)
+            return new("Sign in to Shoko to connect a tracker.", DisplayColorTheme.Warning);
+        try
+        {
+            var connect = context.PluginManager.GetRequiredService<ConnectService>();
+            var url = connect.Start(user, tracker, context.Uri);
+            return new ConfigurationActionResult
+            {
+                Messages = [new() { Message = $"The authorize page opens in a new tab. It saves the token to {user.Username}'s own settings.", Theme = DisplayColorTheme.Primary }],
+                Redirect = new ConfigurationActionRedirect { Location = url, OpenInNewTab = true },
+            };
+        }
+        catch (ConnectException ex)
+        {
+            return new(ex.Message, DisplayColorTheme.Warning);
+        }
+        catch (Exception ex)
+        {
+            context.Logger.LogError(ex, "Unable to start connecting {Tracker}.", tracker);
+            return new("Unable to start connecting; see the log.", DisplayColorTheme.Danger);
+        }
+    }
 
     internal const string DefaultMappingsUrl = "https://github.com/anibridge/anibridge-mappings/releases/download/v3/mappings.min.json";
 
@@ -70,6 +161,15 @@ public class AnilistSyncConfiguration : IPluginConfiguration
     internal const int DefaultRequestsPerMinute = 30;
 
     internal const int DefaultDebounceSeconds = 15;
+
+    internal const int DefaultMalRequestsPerMinute = 60;
+
+    internal OAuthCredentials CredentialsFor(string tracker) => tracker switch
+    {
+        TrackerIDs.Anilist => new(AnilistClientID ?? string.Empty, AnilistClientSecret),
+        TrackerIDs.MyAnimeList => new(MalClientID ?? string.Empty, MalClientSecret),
+        _ => throw new ArgumentOutOfRangeException(nameof(tracker)),
+    };
 }
 
 /// <summary>
@@ -81,13 +181,15 @@ public class AnilistAccount : AnilistUserSettings
     /// The Shoko username these settings belong to.
     /// </summary>
     [Display(Name = "Shoko username")]
+    [Key]
     [Required]
     public string ShokoUsername { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// One Shoko user's AniList settings, kept per user by Shoko's user
-/// configurations under the ID <c>anilist-sync</c>.
+/// One Shoko user's tracker settings, kept per user by Shoko's user
+/// configurations under the ID <c>anilist-sync</c>: AniList (from the base
+/// class) and MyAnimeList. The Connect flow fills the tokens.
 /// </summary>
 [Display(Name = "AniList Sync")]
 public class AnilistSyncUserConfiguration : AnilistUserSettings, IUserConfiguration
@@ -96,6 +198,68 @@ public class AnilistSyncUserConfiguration : AnilistUserSettings, IUserConfigurat
     /// The user configuration's ID.
     /// </summary>
     public const string ID = "anilist-sync";
+
+    /// <summary>
+    /// The AniList account the token belongs to, set by the Connect flow.
+    /// </summary>
+    [Display(Name = "Connected AniList account")]
+    [Visibility(DisplayVisibility.ReadOnly)]
+    public string? AnilistName { get; set; }
+
+    /// <summary>
+    /// Whether this user's watches are sent to MyAnimeList.
+    /// </summary>
+    [Display(Name = "MyAnimeList: enabled")]
+    [DefaultValue(false)]
+    public bool MalEnabled { get; set; }
+
+    /// <summary>
+    /// When set, MyAnimeList is read and the update that would be sent is
+    /// logged, but nothing is sent.
+    /// </summary>
+    [Display(Name = "MyAnimeList: dry run", Description = "Read the MyAnimeList entry and log the update that would be sent, without sending it.")]
+    [DefaultValue(true)]
+    public bool MalDryRun { get; set; } = true;
+
+    /// <summary>
+    /// The MyAnimeList access token. Set by the Connect flow; masked by Shoko.
+    /// </summary>
+    [Display(Name = "MyAnimeList access token", Description = "Set by Connect MyAnimeList. Refreshed by the plugin before it expires.")]
+    [PasswordPropertyText]
+    public string? MalAccessToken { get; set; }
+
+    /// <summary>
+    /// The MyAnimeList refresh token. Set by the Connect flow; masked by Shoko.
+    /// </summary>
+    [Display(Name = "MyAnimeList refresh token")]
+    [PasswordPropertyText]
+    public string? MalRefreshToken { get; set; }
+
+    /// <summary>
+    /// When the MyAnimeList access token expires.
+    /// </summary>
+    [Display(Name = "MyAnimeList token expires")]
+    [Visibility(DisplayVisibility.ReadOnly)]
+    public DateTimeOffset? MalTokenExpiresAt { get; set; }
+
+    /// <summary>
+    /// The MyAnimeList account the token belongs to, set by the Connect flow.
+    /// </summary>
+    [Display(Name = "Connected MyAnimeList account")]
+    [Visibility(DisplayVisibility.ReadOnly)]
+    public string? MalName { get; set; }
+
+    /// <summary>
+    /// Why MyAnimeList was disconnected, when the plugin did it.
+    /// </summary>
+    [Display(Name = "MyAnimeList status")]
+    [Visibility(DisplayVisibility.ReadOnly)]
+    public string? MalStatus { get; set; }
+
+    /// <summary>
+    /// Whether MyAnimeList can be synced: enabled and with a token.
+    /// </summary>
+    internal bool IsMalActive => MalEnabled && (!string.IsNullOrWhiteSpace(MalAccessToken) || !string.IsNullOrWhiteSpace(MalRefreshToken));
 }
 
 /// <summary>
@@ -106,7 +270,7 @@ public abstract class AnilistUserSettings
     /// <summary>
     /// Whether this user's watches are sent to AniList.
     /// </summary>
-    [Display(Name = "Enabled")]
+    [Display(Name = "AniList: enabled")]
     [DefaultValue(false)]
     public bool Enabled { get; set; }
 
@@ -114,7 +278,7 @@ public abstract class AnilistUserSettings
     /// When set, AniList is read and the update that would be sent is
     /// logged, but nothing is sent.
     /// </summary>
-    [Display(Name = "Dry run", Description = "Read the AniList entry and log the update that would be sent, without sending it.")]
+    [Display(Name = "AniList: dry run", Description = "Read the AniList entry and log the update that would be sent, without sending it.")]
     [DefaultValue(true)]
     public bool DryRun { get; set; } = true;
 
@@ -122,15 +286,16 @@ public abstract class AnilistUserSettings
     /// The AniList access token (an implicit-grant token from an AniList API
     /// client). Masked by Shoko whenever it leaves the server.
     /// </summary>
-    [Display(Name = "AniList access token", Description = "Create an API client at anilist.co/settings/developer with redirect URL https://anilist.co/api/v2/oauth/pin, open https://anilist.co/api/v2/oauth/authorize?client_id=YOUR_ID&response_type=token and paste the token here. It lasts a year.")]
+    [Display(Name = "AniList access token", Description = "Set by Connect AniList, or pasted by hand: create an API client at anilist.co/settings/developer with redirect URL https://anilist.co/api/v2/oauth/pin, open https://anilist.co/api/v2/oauth/authorize?client_id=YOUR_ID&response_type=token and paste the token here. It lasts a year.")]
     [PasswordPropertyText]
     public string? AccessToken { get; set; }
 
     /// <summary>
-    /// Whether watching a completed series again counts as a rewatch on
-    /// AniList (REPEATING, then COMPLETED with the repeat count raised).
+    /// Whether watching a completed series again counts as a rewatch
+    /// (AniList REPEATING, MyAnimeList is_rewatching), then completed with the
+    /// rewatch count raised. Applies to both trackers.
     /// </summary>
-    [Display(Name = "Sync rewatches", Description = "Watching episode 1 of a completed series again sets it to REPEATING; finishing it sets COMPLETED and adds one to the rewatch count.")]
+    [Display(Name = "Sync rewatches", Description = "For both trackers. Watching episode 1 of a completed series again sets it to rewatching (AniList REPEATING, MyAnimeList 're-watching'); finishing it sets completed and adds one to the rewatch count.")]
     [DefaultValue(false)]
     public bool SyncRewatches { get; set; }
 

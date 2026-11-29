@@ -34,9 +34,24 @@ internal sealed class FakeAnilist : HttpMessageHandler
     /// <summary>Answers to send before the real ones, e.g. a 429.</summary>
     public Queue<Func<HttpResponseMessage>> Interjections { get; } = new();
 
+    public const string GoodCode = "anilist-good-code";
+
+    public const string ClientSecret = "anilist-client-secret";
+
+    /// <summary>Requests to the OAuth token endpoint.</summary>
+    public List<JsonObject> TokenRequests { get; } = [];
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!.AsObject();
+        if (request.RequestUri!.AbsoluteUri == AnilistClient.TokenUrl)
+        {
+            TokenRequests.Add(body);
+            return body["grant_type"]?.GetValue<string>() == "authorization_code" && body["code"]?.GetValue<string>() == GoodCode && body["client_secret"]?.GetValue<string>() == ClientSecret
+                ? Json("{\"token_type\":\"Bearer\",\"expires_in\":31536000,\"access_token\":\"" + Token + "\",\"refresh_token\":\"anilist-refresh\"}")
+                : Json("""{"error":"invalid_request","message":"The authorization code is invalid"}""", HttpStatusCode.BadRequest);
+        }
+
         Requests.Add(body);
         if (Interjections.TryDequeue(out var interjection))
             return interjection();
@@ -46,6 +61,8 @@ internal sealed class FakeAnilist : HttpMessageHandler
 
         var query = body["query"]!.GetValue<string>();
         var variables = body["variables"]!.AsObject();
+        if (query.Contains("Viewer"))
+            return Json("""{"data":{"Viewer":{"id":1,"name":"AniViewer"}}}""");
         if (query.TrimStart().StartsWith("mutation"))
         {
             var id = variables["mediaId"]!.GetValue<int>();

@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Shoko.Abstractions.User;
+using Shoko.Abstractions.User.Services;
+
+namespace Shoko.Plugin.AnilistSync;
+
+/// <summary>
+/// The Connect API, for the signed-in Shoko user (Shoko's API key, as a
+/// header or query parameter). Never returns a token.
+/// </summary>
+[ApiController]
+[Authorize]
+[Route("api/plugin/anilist-sync/connect")]
+public class ConnectController(ConnectService connect, IUserService users) : ControllerBase
+{
+    /// <summary>
+    /// The signed-in user's tracker connections, and the callback address to
+    /// register at the trackers.
+    /// </summary>
+    [HttpGet]
+    public ActionResult<ConnectStatus> GetStatus()
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        string? callback = null;
+        try
+        {
+            callback = connect.CallbackUrl(RequestBase(Request));
+        }
+        catch (ConnectException)
+        {
+        }
+
+        return new ConnectStatus(user.Username, callback, connect.GetConnections(user));
+    }
+
+    /// <summary>
+    /// Starts connecting a tracker; gives the authorize page to open.
+    /// </summary>
+    /// <param name="tracker"><c>anilist</c> or <c>mal</c>.</param>
+    [HttpPost("{tracker}/start")]
+    public ActionResult<ConnectStart> Start([FromRoute] string tracker)
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        try
+        {
+            return new ConnectStart(connect.Start(user, tracker, RequestBase(Request)));
+        }
+        catch (ConnectException ex)
+        {
+            return BadRequest(new ConnectError(ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Removes the signed-in user's tokens for a tracker and turns it off.
+    /// </summary>
+    /// <param name="tracker"><c>anilist</c> or <c>mal</c>.</param>
+    [HttpPost("{tracker}/disconnect")]
+    public ActionResult Disconnect([FromRoute] string tracker)
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        try
+        {
+            connect.Disconnect(user, tracker);
+            return NoContent();
+        }
+        catch (ConnectException ex)
+        {
+            return BadRequest(new ConnectError(ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Turns syncing and dry run on or off for the signed-in user's tracker.
+    /// </summary>
+    /// <param name="tracker"><c>anilist</c> or <c>mal</c>.</param>
+    /// <param name="body">The new values.</param>
+    [HttpPut("{tracker}/settings")]
+    public ActionResult SaveSettings([FromRoute] string tracker, [FromBody] TrackerSwitches body)
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        try
+        {
+            connect.SetSwitches(user, tracker, body.Enabled, body.DryRun);
+            return NoContent();
+        }
+        catch (ConnectException ex)
+        {
+            return BadRequest(new ConnectError(ex.Message));
+        }
+    }
+
+    private IUser? CurrentUser()
+        => int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id > 0 ? users.GetUserByID(id) : null;
+
+    internal static Uri RequestBase(HttpRequest request)
+        => new UriBuilder(request.Scheme, request.Host.Host, request.Host.Port ?? (request.Scheme == "https" ? 443 : 80), request.PathBase.Value ?? string.Empty).Uri;
+}
+
+/// <summary>The signed-in user's connections.</summary>
+/// <param name="Username">The Shoko user.</param>
+/// <param name="CallbackUrl">The redirect URL to register at AniList and MyAnimeList.</param>
+/// <param name="Trackers">One entry per tracker.</param>
+public sealed record ConnectStatus(string Username, string? CallbackUrl, IReadOnlyList<TrackerConnection> Trackers);
+
+/// <summary>A tracker's two switches.</summary>
+public sealed class TrackerSwitches
+{
+    /// <summary>Sync on.</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>Only log.</summary>
+    public bool DryRun { get; set; } = true;
+}
+
+/// <summary>Where to send the browser.</summary>
+/// <param name="Url">The tracker's authorize page.</param>
+public sealed record ConnectStart(string Url);
+
+/// <summary>Why a request was refused.</summary>
+/// <param name="Message">The reason.</param>
+public sealed record ConnectError(string Message);
+
+/// <summary>
+/// The pages: the Connect page, which signs in with the Web UI's stored API
+/// key, and the callback the trackers send the browser to. The callback has
+/// no Shoko sign-in (the tracker's redirect cannot carry one); the single-use
+/// state value made by a signed-in Start is what binds it to a user.
+/// </summary>
+[ApiController]
+[AllowAnonymous]
+[Route("plugin/anilist-sync")]
+public class ConnectPageController(ConnectService connect) : ControllerBase
+{
+    /// <summary>The Connect page.</summary>
+    [HttpGet("connect")]
+    public ContentResult ConnectPage()
+    {
+        NoStore(Response);
+        Response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+        return Content(ConnectPages.ConnectHtml, "text/html; charset=utf-8");
+    }
+
+    /// <summary>The trackers' redirect target.</summary>
+    [HttpGet("callback")]
+    public async Task<ContentResult> Callback([FromQuery] string? code, [FromQuery] string? state, [FromQuery] string? error, CancellationToken cancellationToken)
+    {
+        var result = await connect.CompleteAsync(state, code, error, cancellationToken).ConfigureAwait(false);
+        NoStore(Response);
+        Response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+        var page = ConnectPages.Result(result);
+        return new ContentResult { Content = page, ContentType = "text/html; charset=utf-8", StatusCode = result.Success ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest };
+    }
+
+    private static void NoStore(HttpResponse response)
+    {
+        response.Headers.CacheControl = "no-store";
+        response.Headers["Referrer-Policy"] = "no-referrer";
+        response.Headers["X-Content-Type-Options"] = "nosniff";
+    }
+}
+
+/// <summary>
+/// The HTML of the two pages.
+/// </summary>
+internal static class ConnectPages
+{
+    private const string Style = """
+        <style>
+          :root { color-scheme: light dark; --bg: #f6f7f9; --fg: #1d2129; --muted: #5d6573; --card: #fff; --line: #d9dde3; --accent: #2b6cb0; --ok: #23824a; --bad: #b42318; }
+          @media (prefers-color-scheme: dark) { :root { --bg: #16181d; --fg: #e6e8eb; --muted: #9aa3ae; --card: #1f2229; --line: #343944; --accent: #63a4ff; --ok: #4cc27a; --bad: #ff7b72; } }
+          body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+          main { max-width: 640px; margin: 0 auto; padding: 24px 16px; }
+          h1 { font-size: 1.4em; margin: 0 0 12px; }
+          .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 12px 0; }
+          .muted { color: var(--muted); }
+          .ok { color: var(--ok); } .bad { color: var(--bad); }
+          button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; margin-right: 8px; }
+          button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+          code { word-break: break-all; }
+        </style>
+        """;
+
+    public const string ConnectHtml = """
+        <!doctype html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Connect trackers</title>
+        """ + Style + """
+        </head>
+        <body>
+        <main>
+          <h1>Connect AniList and MyAnimeList</h1>
+          <p id="who" class="muted">Loading…</p>
+          <div id="trackers"></div>
+          <div class="card muted" id="help">
+            <p>Each tracker needs an API client whose redirect URL is exactly:</p>
+            <p><code id="callback"></code></p>
+            <p>Enter its client ID and secret in Shoko's settings, under Plugins → AniList Sync → Connect.</p>
+          </div>
+          <p id="error" class="bad" hidden></p>
+        </main>
+        <script>
+        (function () {
+          "use strict";
+          var base = "../../api/plugin/anilist-sync/connect";
+          function apiKey() {
+            var q = new URLSearchParams(location.search).get("apikey");
+            if (q) { try { history.replaceState(null, "", location.pathname); } catch (e) {} return q; }
+            try { var s = JSON.parse(sessionStorage.getItem("state") || "{}"); if (s.apiSession && s.apiSession.apikey) return s.apiSession.apikey; } catch (e) {}
+            try { var l = JSON.parse(localStorage.getItem("apiSession") || "{}"); if (l.apikey) return l.apikey; } catch (e) {}
+            return null;
+          }
+          var key = apiKey();
+          function el(tag, text, cls) { var e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
+          function fail(message) { var e = document.getElementById("error"); e.textContent = message; e.hidden = false; }
+          function call(method, path) {
+            return fetch(base + path, { method: method, headers: { "apikey": key, "Accept": "application/json" }, credentials: "omit" }).then(function (r) {
+              if (r.status === 401 || r.status === 403) throw new Error("Shoko did not accept the sign-in. Open this page from Shoko's Web UI while signed in.");
+              if (r.status === 204) return null;
+              return r.json().then(function (body) { if (!r.ok) throw new Error(body && (body.Message || body.message) || ("HTTP " + r.status)); return body; });
+            });
+          }
+          function connect(id) {
+            var w = window.open("", "_blank");
+            call("POST", "/" + id + "/start").then(function (body) {
+              var url = body.Url || body.url;
+              if (w) { w.opener = null; w.location.href = url; } else { location.href = url; }
+            }).catch(function (e) { if (w) w.close(); fail(e.message); });
+          }
+          function toggle(id, field, label, enabled, dryRun) {
+            var p = el("p"); var l = el("label"); var c = el("input"); c.type = "checkbox";
+            c.checked = field === "Enabled" ? enabled : dryRun;
+            c.addEventListener("change", function () {
+              var body = { Enabled: field === "Enabled" ? c.checked : enabled, DryRun: field === "DryRun" ? c.checked : dryRun };
+              fetch(base + "/" + id + "/settings", { method: "PUT", headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "omit", body: JSON.stringify(body) })
+                .then(function (r) { if (!r.ok) throw new Error("Saving failed: HTTP " + r.status); load(); }).catch(function (e) { fail(e.message); });
+            });
+            l.appendChild(c); l.appendChild(document.createTextNode(" " + label)); p.appendChild(l); return p;
+          }
+          function disconnect(id) { call("POST", "/" + id + "/disconnect").then(load).catch(function (e) { fail(e.message); }); }
+          function render(status) {
+            document.getElementById("who").textContent = "Signed in to Shoko as " + (status.Username || status.username) + ". The tokens are saved to this user only.";
+            var callback = status.CallbackUrl || status.callbackUrl;
+            document.getElementById("callback").textContent = callback || "unknown: set the callback base address in the plugin's settings";
+            var list = document.getElementById("trackers"); list.textContent = "";
+            (status.Trackers || status.trackers || []).forEach(function (t) {
+              var get = function (k) { return t[k] !== undefined ? t[k] : t[k.charAt(0).toLowerCase() + k.slice(1)]; };
+              var card = el("div", null, "card");
+              card.appendChild(el("h2", get("Name")));
+              if (get("Connected")) {
+                card.appendChild(el("p", "Connected" + (get("AccountName") ? " as " + get("AccountName") : "") + ".", "ok"));
+                card.appendChild(toggle(get("Tracker"), "Enabled", "Sync my watches to " + get("Name"), get("Enabled"), get("DryRun")));
+                card.appendChild(toggle(get("Tracker"), "DryRun", "Dry run: only log what would be sent", get("Enabled"), get("DryRun")));
+              } else {
+                card.appendChild(el("p", "Not connected.", "muted"));
+              }
+              if (get("Status")) card.appendChild(el("p", get("Status"), "bad"));
+              if (!get("ClientConfigured")) { card.appendChild(el("p", "The plugin has no client ID for this tracker yet.", "bad")); }
+              var b = el("button", get("Connected") ? "Connect again" : "Connect", "primary");
+              b.disabled = !get("ClientConfigured");
+              b.addEventListener("click", function () { connect(get("Tracker")); });
+              card.appendChild(b);
+              if (get("Connected")) { var d = el("button", "Disconnect"); d.addEventListener("click", function () { disconnect(get("Tracker")); }); card.appendChild(d); }
+              list.appendChild(card);
+            });
+          }
+          function load() { call("GET", "").then(render).catch(function (e) { document.getElementById("who").textContent = ""; fail(e.message); }); }
+          if (!key) { document.getElementById("who").textContent = ""; fail("Open this page from Shoko's Web UI while signed in (or add ?apikey=YOUR_KEY to the address)."); return; }
+          window.addEventListener("focus", load);
+          load();
+        })();
+        </script>
+        </body>
+        </html>
+        """;
+
+    public static string Result(ConnectResult result)
+    {
+        var html = HtmlEncoder.Default;
+        var title = result.Success ? "Connected" : "Not connected";
+        var tracker = result.TrackerName is null ? string.Empty : $"<p class=\"muted\">{html.Encode(result.TrackerName)}</p>";
+        return $$"""
+            <!doctype html>
+            <html lang="en">
+            <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>{{title}}</title>
+            {{Style}}
+            </head>
+            <body>
+            <main>
+              <h1 class="{{(result.Success ? "ok" : "bad")}}">{{title}}</h1>
+              {{tracker}}
+              <div class="card"><p>{{html.Encode(result.Message)}}</p></div>
+              <p class="muted">{{(result.Success ? "You can close this tab. Dry run stays as it was (on by default): turn it off on the Connect page when Shoko's log shows the right updates." : "Close this tab and start again from the Connect page.")}}</p>
+            </main>
+            <script>try { history.replaceState(null, "", location.pathname); } catch (e) {}</script>
+            </body>
+            </html>
+            """;
+    }
+}

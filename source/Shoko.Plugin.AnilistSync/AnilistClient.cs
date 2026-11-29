@@ -17,12 +17,27 @@ namespace Shoko.Plugin.AnilistSync;
 /// Talks to AniList's GraphQL API, one request at a time through the shared
 /// <see cref="RequestGate"/>. A 429 waits out Retry-After and tries again; a
 /// server error or network failure tries again after a short wait; a refused
-/// token is not retried.
+/// token is not retried. It also does AniList's OAuth (authorization code
+/// grant; AniList tokens last a year and cannot be refreshed).
 /// </summary>
-public sealed class AnilistClient : ITrackerService
+public sealed class AnilistClient : ITrackerService, ITrackerOAuth
 {
-    /// <inheritdoc/>
+    /// <inheritdoc cref="ITrackerService.Name"/>
     public string Name => "AniList";
+
+    /// <inheritdoc cref="ITrackerService.ID"/>
+    public string ID => TrackerIDs.Anilist;
+
+    /// <inheritdoc/>
+    public bool UsesPkce => false;
+
+    /// <summary>The authorize page.</summary>
+    public const string AuthorizeUrl = "https://anilist.co/api/v2/oauth/authorize";
+
+    /// <summary>The token endpoint.</summary>
+    public const string TokenUrl = "https://anilist.co/api/v2/oauth/token";
+
+    internal const string ViewerQuery = "query { Viewer { id name } }";
 
     /// <summary>The GraphQL endpoint.</summary>
     public const string GraphQLUrl = "https://graphql.anilist.co";
@@ -64,11 +79,44 @@ public sealed class AnilistClient : ITrackerService
     /// <param name="http">Gives the HTTP client to send with.</param>
     /// <param name="gate">The shared rate limit.</param>
     /// <param name="delay">Waits between attempts; <see cref="Task.Delay(TimeSpan, CancellationToken)"/> unless a test swaps it.</param>
-    public AnilistClient(Func<HttpClient> http, RequestGate gate, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    /// <param name="time">The clock, for token expiry.</param>
+    public AnilistClient(Func<HttpClient> http, RequestGate gate, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeProvider? time = null)
     {
         _http = http;
         _gate = gate;
         _delay = delay ?? Task.Delay;
+        _time = time ?? TimeProvider.System;
+    }
+
+    private readonly TimeProvider _time;
+
+    /// <inheritdoc/>
+    public string BuildAuthorizeUrl(OAuthCredentials client, string redirectUri, string state, string? codeChallenge)
+        => $"{AuthorizeUrl}?client_id={Uri.EscapeDataString(client.ClientID.Trim())}&redirect_uri={Uri.EscapeDataString(redirectUri)}&response_type=code&state={Uri.EscapeDataString(state)}";
+
+    /// <inheritdoc/>
+    public Task<TokenSet> ExchangeCodeAsync(OAuthCredentials client, string code, string redirectUri, string? codeVerifier, CancellationToken cancellationToken)
+    {
+        var body = new JsonObject
+        {
+            ["grant_type"] = "authorization_code",
+            ["client_id"] = client.ClientID.Trim(),
+            ["client_secret"] = client.ClientSecret?.Trim() ?? string.Empty,
+            ["redirect_uri"] = redirectUri,
+            ["code"] = code,
+        }.ToJsonString();
+        return OAuthTokenEndpoint.PostAsync(_http(), _gate, TokenUrl, () => new StringContent(body, Encoding.UTF8, "application/json"), Name, isRefresh: false, _time, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<TokenSet> RefreshAsync(OAuthCredentials client, string refreshToken, CancellationToken cancellationToken)
+        => throw new TrackerAuthException("AniList tokens cannot be refreshed; connect again.");
+
+    /// <inheritdoc/>
+    public async Task<string?> GetViewerNameAsync(string accessToken, CancellationToken cancellationToken)
+    {
+        var data = await Send(accessToken, ViewerQuery, new JsonObject(), notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
+        return data?["Viewer"]?["name"]?.GetValue<string>();
     }
 
     /// <inheritdoc/>
@@ -208,10 +256,12 @@ public sealed class AnilistClient : ITrackerService
                     if (notFoundIsNull && statuses.Contains(404))
                         return null;
                     if (status is HttpStatusCode.Unauthorized || statuses.Contains(401) || messages.Contains("Invalid token", StringComparison.OrdinalIgnoreCase))
-                        throw new TrackerException("AniList refused the access token; it may have expired. Paste a new one.", isTransient: false);
+                        throw new TrackerException("AniList refused the access token; it may have expired. Connect again.", isTransient: false);
                     throw new TrackerException($"AniList answered with an error: {messages}", isTransient: false);
                 }
 
+                if (status is HttpStatusCode.Unauthorized)
+                    throw new TrackerException("AniList refused the access token; it may have expired. Connect again.", isTransient: false);
                 if (!response.IsSuccessStatusCode)
                     throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: false);
 
@@ -250,8 +300,8 @@ public sealed class AnilistClient : ITrackerService
 }
 
 /// <summary>
-/// Spaces AniList requests out to a number per minute, for all users
-/// together, and holds every request back after a 429.
+/// Spaces a tracker's requests out to a number per minute, for all users
+/// together, and holds every request back after a 429. Each tracker has one.
 /// </summary>
 public sealed class RequestGate
 {
@@ -299,7 +349,7 @@ public sealed class RequestGate
     }
 
     /// <summary>
-    /// Holds every request back for a while, after AniList asked for it.
+    /// Holds every request back for a while, after the tracker asked for it.
     /// </summary>
     public void PauseFor(TimeSpan wait)
     {

@@ -20,9 +20,9 @@
         <PluginGenerateClass>true</PluginGenerateClass>
         <PluginID>c37de53b-35ce-5a60-a363-5aec1ea5f19e</PluginID>
         <PluginName>AniList Sync</PluginName>
-        <PluginOverview>Sends each Shoko user's watch progress to their AniList list: progress, CURRENT and COMPLETED. Never lowers progress and never touches scores.</PluginOverview>
+        <PluginOverview>Sends each Shoko user's watch progress to their AniList and MyAnimeList lists: progress, watching and completed. Never lowers progress and never touches scores. Connect each tracker with a button.</PluginOverview>
         <PluginNamespace>anilist-sync</PluginNamespace>
-        <PluginTags>anilist,sync,watch-state,scrobble</PluginTags>
+        <PluginTags>anilist,myanimelist,mal,sync,watch-state,scrobble</PluginTags>
     </PropertyGroup>
 
     <ItemGroup>

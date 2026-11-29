@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Net;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Shoko.Plugin.AnilistSync.Tests;
+
+public class MalClientTests
+{
+    private static ProviderMappings Mappings() => new(new()
+    {
+        [TrackerIDs.MyAnimeList] = new()
+        {
+            [10] = [MappingTarget.Identity(5100)],
+        },
+    });
+
+    private static TrackerAccount Account(bool dryRun = false, bool rewatches = false) => new(FakeMal.Token, dryRun, rewatches);
+
+    private static Task<IReadOnlyList<SyncOutcome>> Sync(MalClient client, TrackerAccount account, IEnumerable<int> watched, int trigger, bool repeat = false, ListLogger? log = null)
+        => Make.Sync(client, Mappings(), logger: log).SyncAccountAsync(account, "user", Make.Snapshot(10, watched, trigger, repeat), TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task GetMedia_ReadsTheListStatus()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[1] = new() { Episodes = 12, Status = "completed", Watched = 12, Rewatching = true, Times = 2 };
+        fake.Media[2] = new() { Episodes = 0 };
+
+        var rewatching = await client.GetMediaAsync(FakeMal.Token, 1, TestContext.Current.CancellationToken);
+        var none = await client.GetMediaAsync(FakeMal.Token, 2, TestContext.Current.CancellationToken);
+        var missing = await client.GetMediaAsync(FakeMal.Token, 3, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new TrackerEntry(ListStatus.Repeating, 12, 2, FuzzyDate.None, FuzzyDate.None), rewatching!.Entry);
+        Assert.Equal(12, rewatching.Episodes);
+        Assert.Null(none!.Entry);
+        Assert.Null(none.Episodes);
+        Assert.Null(missing);
+        Assert.Contains("my_list_status", fake.Requests[0].Uri.Query);
+    }
+
+    [Fact]
+    public async Task PlanToWatch_BecomesWatching_WithProgress()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12, Status = "plan_to_watch" };
+
+        Assert.Equal([SyncOutcome.Sent], await Sync(client, Account(), [1, 2, 3], 3));
+
+        var patch = Assert.Single(fake.Patches);
+        Assert.Equal("watching", patch.Form["status"]);
+        Assert.Equal("3", patch.Form["num_watched_episodes"]);
+        Assert.Equal("watching", fake.Media[5100].Status);
+        Assert.Equal(3, fake.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task NoEntry_IsAdded()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12 };
+        await Sync(client, Account(), [1], 1);
+        Assert.Equal("watching", fake.Media[5100].Status);
+        Assert.Equal(1, fake.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task Progress_IsNeverLowered()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12, Status = "watching", Watched = 8 };
+
+        Assert.Equal([SyncOutcome.UpToDate], await Sync(client, Account(), [1, 2, 3], 3));
+        Assert.Empty(fake.Patches);
+        Assert.Equal(8, fake.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task LastEpisode_Completes_AndNeverSendsAScore()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 3, Status = "watching", Watched = 2 };
+
+        await Sync(client, Account(), [1, 2, 3], 3);
+
+        var patch = Assert.Single(fake.Patches);
+        Assert.Equal("completed", patch.Form["status"]);
+        Assert.Equal("false", patch.Form["is_rewatching"]);
+        Assert.False(patch.Form.ContainsKey("score"));
+        Assert.Equal("completed", fake.Media[5100].Status);
+        Assert.Equal(3, fake.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task OnHold_BecomesWatching_WhenProgressGoesUp()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12, Status = "on_hold", Watched = 1 };
+        await Sync(client, Account(), [1, 2], 2);
+        Assert.Equal("watching", fake.Media[5100].Status);
+    }
+
+    [Fact]
+    public async Task Completed_IsLeftAlone_WhenRewatchesAreOff()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 3, Status = "completed", Watched = 3 };
+
+        Assert.Equal([SyncOutcome.UpToDate], await Sync(client, Account(), [1, 2, 3], 1, repeat: true));
+        Assert.Empty(fake.Patches);
+        Assert.False(fake.Media[5100].Rewatching);
+    }
+
+    [Fact]
+    public async Task Rewatch_SetsIsRewatching_ThenFinishesIt()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 3, Status = "completed", Watched = 3, Times = 1 };
+
+        await Sync(client, Account(rewatches: true), [1, 2, 3], 1, repeat: true);
+        Assert.True(fake.Media[5100].Rewatching);
+        Assert.Equal("completed", fake.Media[5100].Status);
+        Assert.Equal(1, fake.Media[5100].Watched);
+
+        await Sync(client, Account(rewatches: true), [1, 2, 3], 3, repeat: true);
+        Assert.False(fake.Media[5100].Rewatching);
+        Assert.Equal(2, fake.Media[5100].Times);
+        Assert.Equal(3, fake.Media[5100].Watched);
+        Assert.All(fake.Patches, p => Assert.False(p.Form.ContainsKey("score")));
+    }
+
+    [Fact]
+    public async Task DryRun_ReadsButSendsNothing()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12, Status = "watching", Watched = 1 };
+        var log = new ListLogger();
+
+        Assert.Equal([SyncOutcome.DryRun], await Sync(client, Account(dryRun: true), [1, 2], 2, log: log));
+        Assert.Empty(fake.Patches);
+        Assert.Contains(log.Lines, l => l.Contains("Dry run") && l.Contains("MyAnimeList") && l.Contains("progress=2"));
+        Assert.DoesNotContain(log.Lines, l => l.Contains(FakeMal.Token));
+    }
+
+    [Fact]
+    public async Task UsesOnlyMalTargets_NotShokoAnilistLinks()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12 };
+        // The AniList link 100 must not be sent to MAL as a MAL ID.
+        var outcome = await Make.Sync(client, Mappings()).SyncAccountAsync(Account(), "user", Make.Snapshot(10, [1], 1, links: [100]), TestContext.Current.CancellationToken);
+        Assert.Equal([SyncOutcome.Sent], outcome);
+        Assert.Contains(fake.Requests, r => r.Uri.AbsolutePath == "/v2/anime/5100");
+        Assert.DoesNotContain(fake.Requests, r => r.Uri.AbsolutePath == "/v2/anime/100");
+    }
+
+    [Fact]
+    public async Task RefusedToken_IsAnAuthFailure()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12 };
+        await Assert.ThrowsAsync<TrackerAuthException>(() => Sync(client, new TrackerAccount("wrong", false, false), [1], 1));
+    }
+
+    [Fact]
+    public async Task ServerError_IsRetriedThenTransient()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12 };
+        for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+            fake.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        var ex = await Assert.ThrowsAsync<TrackerException>(() => Sync(client, Account(), [1], 1));
+        Assert.True(ex.IsTransient);
+    }
+
+    [Fact]
+    public async Task Gate_SpacesMalRequestsAboutOneASecond()
+    {
+        var clock = new ManualClock();
+        var waits = new List<TimeSpan>();
+        var gate = new RequestGate(() => 60, clock, (wait, _) => { waits.Add(wait); clock.Now += wait; return Task.CompletedTask; });
+        for (var i = 0; i < 3; i++)
+            await gate.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)], waits);
+    }
+}
+
+public class MalRefreshTests
+{
+    private static (MalAccountSource Source, FakeMal Fake, MemoryStore Store, ManualClock Clock, ListLogger Log) Setup(TimeSpan expiresIn)
+    {
+        var clock = new ManualClock();
+        var (client, fake) = MalMake.Client(clock);
+        var store = new MemoryStore();
+        store.Data[1] = new() { MalEnabled = true, MalAccessToken = FakeMal.Token, MalRefreshToken = FakeMal.RefreshToken, MalTokenExpiresAt = clock.Now + expiresIn };
+        var log = new ListLogger();
+        var config = MalMake.Config();
+        return (new MalAccountSource(client, store, () => config, clock, log), fake, store, clock, log);
+    }
+
+    private static readonly Shoko.Abstractions.User.IUser User = MalMake.User(1, "alice");
+
+    [Fact]
+    public async Task FreshToken_IsUsedWithoutRefreshing()
+    {
+        var (source, fake, _, _, _) = Setup(TimeSpan.FromDays(20));
+        var account = await source.GetAccountAsync(User, TestContext.Current.CancellationToken);
+        Assert.Equal(FakeMal.Token, account!.Token);
+        Assert.True(account.DryRun);
+        Assert.Empty(fake.TokenRequests);
+    }
+
+    [Fact]
+    public async Task ExpiringToken_IsRefreshedAndSaved()
+    {
+        var (source, fake, store, clock, log) = Setup(TimeSpan.FromHours(5));
+
+        var account = await source.GetAccountAsync(User, TestContext.Current.CancellationToken);
+
+        Assert.Equal(FakeMal.NewToken, account!.Token);
+        var saved = store.Get(1);
+        Assert.Equal(FakeMal.NewToken, saved.MalAccessToken);
+        Assert.Equal(FakeMal.NewRefreshToken, saved.MalRefreshToken);
+        Assert.Equal(clock.Now + TimeSpan.FromSeconds(2678400), saved.MalTokenExpiresAt);
+        var request = Assert.Single(fake.TokenRequests);
+        Assert.Equal("refresh_token", request.Form["grant_type"]);
+        Assert.Equal(FakeMal.RefreshToken, request.Form["refresh_token"]);
+        Assert.DoesNotContain(log.Lines, l => l.Contains(FakeMal.NewToken) || l.Contains(FakeMal.NewRefreshToken) || l.Contains(FakeMal.RefreshToken));
+    }
+
+    [Fact]
+    public async Task ExpiredToken_IsRefreshed()
+    {
+        var (source, _, _, _, _) = Setup(TimeSpan.FromDays(-3));
+        Assert.Equal(FakeMal.NewToken, (await source.GetAccountAsync(User, TestContext.Current.CancellationToken))!.Token);
+    }
+
+    [Fact]
+    public async Task RefusedRefresh_Disconnects_LogsOnce_AndStops()
+    {
+        var (source, fake, store, _, log) = Setup(TimeSpan.FromHours(1));
+        fake.ValidRefreshToken = "something-else";
+
+        Assert.Null(await source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.Null(await source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.False(source.IsActive(User));
+
+        var saved = store.Get(1);
+        Assert.Null(saved.MalAccessToken);
+        Assert.Null(saved.MalRefreshToken);
+        Assert.Contains("Disconnected", saved.MalStatus);
+        Assert.Contains("invalid_grant", saved.MalStatus);
+        Assert.Single(fake.TokenRequests);
+        Assert.Single(log.Lines, l => l.Contains("disconnected"));
+    }
+
+    [Fact]
+    public async Task TransientRefreshFailure_KeepsTheTokens()
+    {
+        var (source, fake, store, _, _) = Setup(TimeSpan.FromHours(1));
+        fake.TokenInterjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.BadGateway));
+
+        var ex = await Assert.ThrowsAsync<TrackerException>(() => source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.True(ex.IsTransient);
+        Assert.Equal(FakeMal.RefreshToken, store.Get(1).MalRefreshToken);
+        Assert.Null(store.Get(1).MalStatus);
+    }
+
+    [Fact]
+    public async Task Disabled_IsNoAccount()
+    {
+        var (source, fake, store, _, _) = Setup(TimeSpan.FromHours(1));
+        store.Data[1].MalEnabled = false;
+        Assert.Null(await source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.Empty(fake.Requests);
+    }
+}
+
+public class BothTrackersTests
+{
+    private sealed record World(SyncQueue Queue, FakeAnilist Anilist, FakeMal Mal, FakeShoko Shoko, MemoryStore Store, ManualClock Clock);
+
+    private static World Setup(Action<AnilistSyncUserConfiguration> settings)
+    {
+        var config = MalMake.Config();
+        var shoko = new FakeShoko();
+        var clock = new ManualClock();
+        var (anilist, anilistFake) = Make.Client();
+        var (mal, malFake) = MalMake.Client(clock);
+        anilistFake.Media[100] = new() { Episodes = 3 };
+        malFake.Media[5100] = new() { Episodes = 3 };
+        var mappings = new ProviderMappings(new()
+        {
+            [TrackerIDs.Anilist] = new() { [10] = [MappingTarget.Identity(100)] },
+            [TrackerIDs.MyAnimeList] = new() { [10] = [MappingTarget.Identity(5100)] },
+        });
+        var store = new MemoryStore();
+        var own = new AnilistSyncUserConfiguration
+        {
+            Enabled = true, DryRun = false, AccessToken = FakeAnilist.Token,
+            MalEnabled = true, MalDryRun = false, MalAccessToken = FakeMal.Token, MalRefreshToken = FakeMal.RefreshToken, MalTokenExpiresAt = clock.Now + TimeSpan.FromDays(20),
+        };
+        settings(own);
+        store.Data[1] = own;
+        var lanes = new[]
+        {
+            SyncQueue.AnilistLane(Make.Sync(anilist, mappings, config), store.Load, () => config, NullLogger.Instance),
+            SyncQueue.MalLane(Make.Sync(mal, mappings, config), new MalAccountSource(mal, store, () => config, clock, NullLogger.Instance)),
+        };
+        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, lanes, clock, NullLogger.Instance);
+        return new(queue, anilistFake, malFake, shoko, store, clock);
+    }
+
+    private static async Task Watch(World w, params int[] episodes)
+    {
+        foreach (var id in episodes)
+        {
+            w.Shoko.Watch(id);
+            w.Queue.OnEpisodeUserDataSaved(null, w.Shoko.Saved(id));
+        }
+
+        await w.Queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task OneWatch_UpdatesBothTrackers()
+    {
+        var w = Setup(_ => { });
+        await Watch(w, 11, 12);
+
+        Assert.Single(w.Anilist.Mutations);
+        Assert.Equal(2, w.Anilist.Media[100].Progress);
+        Assert.Equal("CURRENT", w.Anilist.Media[100].Status);
+        Assert.Single(w.Mal.Patches);
+        Assert.Equal(2, w.Mal.Media[5100].Watched);
+        Assert.Equal("watching", w.Mal.Media[5100].Status);
+    }
+
+    [Fact]
+    public async Task DryRun_IsPerTracker()
+    {
+        var w = Setup(c => c.MalDryRun = true);
+        await Watch(w, 11);
+        Assert.Single(w.Anilist.Mutations);
+        Assert.Empty(w.Mal.Patches);
+        Assert.NotEmpty(w.Mal.Requests);
+
+        var v = Setup(c => c.DryRun = true);
+        await Watch(v, 11);
+        Assert.Empty(v.Anilist.Mutations);
+        Assert.NotEmpty(v.Anilist.Requests);
+        Assert.Single(v.Mal.Patches);
+    }
+
+    [Fact]
+    public async Task Enabled_IsPerTracker()
+    {
+        var w = Setup(c => c.Enabled = false);
+        await Watch(w, 11);
+        Assert.Empty(w.Anilist.Requests);
+        Assert.Single(w.Mal.Patches);
+
+        var v = Setup(c => { c.Enabled = false; c.MalEnabled = false; });
+        await Watch(v, 11);
+        Assert.Equal(0, v.Queue.PendingCount);
+        Assert.Empty(v.Mal.Requests);
+    }
+
+    [Fact]
+    public async Task MalFailure_IsRetriedForMalOnly()
+    {
+        var w = Setup(_ => { });
+        for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+            w.Mal.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.BadGateway));
+        await Watch(w, 11);
+        Assert.Single(w.Anilist.Mutations);
+        Assert.Equal(1, w.Queue.PendingCount);
+        var anilistRequests = w.Anilist.Requests.Count;
+
+        w.Clock.Now += SyncQueue.RetryDelay;
+        await w.Queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(anilistRequests, w.Anilist.Requests.Count);
+        Assert.Equal(1, w.Mal.Media[5100].Watched);
+        Assert.Equal(0, w.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task RefusedMalToken_IsRefreshedOnceAndTriedAgain()
+    {
+        var w = Setup(_ => { });
+        // MAL stopped taking the stored token before its expiry date.
+        w.Mal.ValidToken = "revoked-elsewhere";
+        await Watch(w, 11);
+
+        Assert.Single(w.Mal.TokenRequests);
+        Assert.Equal(FakeMal.NewToken, w.Store.Get(1).MalAccessToken);
+        Assert.Single(w.Mal.Patches);
+        Assert.Equal(1, w.Mal.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task FailedRefresh_DisconnectsMal_AniListCarriesOn()
+    {
+        var w = Setup(c => c.MalTokenExpiresAt = DateTimeOffset.MinValue);
+        w.Mal.ValidRefreshToken = "something-else";
+        await Watch(w, 11);
+
+        Assert.Single(w.Anilist.Mutations);
+        Assert.Empty(w.Mal.Patches);
+        Assert.Null(w.Store.Get(1).MalRefreshToken);
+        Assert.Equal(0, w.Queue.PendingCount);
+
+        // No retry storm: the next watch does not ask MAL at all.
+        var tokenRequests = w.Mal.TokenRequests.Count;
+        await Watch(w, 12);
+        Assert.Equal(tokenRequests, w.Mal.TokenRequests.Count);
+        Assert.Equal(2, w.Anilist.Media[100].Progress);
+    }
+}
+
+public class MalMappingTests
+{
+    [Fact]
+    public void MalTargets_AreReadFromTheSameFile()
+    {
+        const string json = """
+            {
+              "anidb:10:R": { "anilist:100": { "1-12": "1-12" }, "mal:5100": { "1-12": "1-12" } },
+              "anidb:30:R": { "mal:301": { "13-24": "1-12" } }
+            }
+            """;
+        var mal = AnimeMappings.Parse(json, TrackerIDs.MyAnimeList);
+        Assert.Equal(5100, Assert.Single(mal.Get(10)).MediaID);
+        Assert.Equal(new MappingTarget(301, 13, 24, 1), Assert.Single(mal.Get(30)));
+        Assert.Empty(AnimeMappings.Parse(json).Get(30));
+    }
+}
