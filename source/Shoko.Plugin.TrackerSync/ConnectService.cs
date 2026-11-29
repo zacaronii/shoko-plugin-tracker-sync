@@ -3,6 +3,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -43,11 +45,14 @@ public sealed record TrackerConnection(string Tracker, string Name, bool ClientC
 
 /// <summary>
 /// The Connect flow. <see cref="Start"/> makes a single-use state value bound
-/// to the Shoko user and the tracker (and, for MyAnimeList, a PKCE verifier),
-/// and gives the tracker's authorize page. The tracker sends the browser back
+/// to the Shoko user, the tracker and the browser that pressed Connect (a
+/// random nonce the browser holds in an HttpOnly cookie), and, for
+/// MyAnimeList, a PKCE verifier, and gives the tracker's authorize page. The tracker sends the browser back
 /// to the plugin's callback with a code and that state;
-/// <see cref="CompleteAsync"/> checks the state, exchanges the code, reads
-/// the account's name and saves the tokens to the user who started it.
+/// <see cref="CompleteAsync"/> checks the state and that the same browser's
+/// nonce came back with it, exchanges the code, reads the account's name and
+/// saves the tokens to the user who started it. A link started by someone
+/// else, opened in another browser, is refused.
 /// Tokens are never logged and never sent back to the browser.
 /// </summary>
 public sealed class ConnectService
@@ -59,6 +64,15 @@ public sealed class ConnectService
     public static readonly TimeSpan StateLifetime = TimeSpan.FromMinutes(10);
 
     internal const int MaxPending = 64;
+
+    /// <summary>The start of the cookie name that holds a browser's nonce for a tracker.</summary>
+    public const string NonceCookiePrefix = "tracker-sync-connect-";
+
+    /// <summary>The cookie that holds a browser's Connect nonce for a tracker.</summary>
+    public static string NonceCookieName(string trackerID) => NonceCookiePrefix + trackerID.ToLowerInvariant();
+
+    /// <summary>Whether a value is a nonce the plugin could have made.</summary>
+    public static bool IsValidNonce(string? nonce) => nonce is { Length: 43 } && nonce.AsSpan().IndexOfAnyExcept("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") < 0;
 
     private readonly IReadOnlyDictionary<string, ITrackerOAuth> _trackers;
 
@@ -121,10 +135,13 @@ public sealed class ConnectService
     /// <param name="user">The signed-in Shoko user; the tokens are saved to them only.</param>
     /// <param name="tracker">The tracker's ID.</param>
     /// <param name="requestBase">The address the user reached Shoko on.</param>
+    /// <param name="browserNonce">The nonce in the starting browser's cookie (<see cref="NonceCookieName"/>); the callback must bring the same one.</param>
     /// <returns>The tracker's authorize page.</returns>
-    /// <exception cref="ConnectException">The tracker is unknown or its client is not set.</exception>
-    public string Start(IUser user, string tracker, Uri? requestBase)
+    /// <exception cref="ConnectException">The tracker is unknown, its client is not set, or the page is open on another address than the callback, where the browser's cookie would not reach the callback.</exception>
+    public string Start(IUser user, string tracker, Uri? requestBase, string browserNonce)
     {
+        if (!IsValidNonce(browserNonce))
+            throw new ConnectException("The browser check for Connect is missing; reload the Connect page.");
         if (!_trackers.TryGetValue(tracker ?? string.Empty, out var oauth))
             throw new ConnectException($"There is no tracker \"{tracker}\".");
 
@@ -135,20 +152,30 @@ public sealed class ConnectService
             throw new ConnectException($"Set the {oauth.Name} client secret in the plugin's settings (Connect section) and save first.");
 
         var redirectUri = CallbackUrl(requestBase);
+        // The nonce cookie is set on the address the page is open on; the callback must be on the same one.
+        var callbackHost = new Uri(redirectUri).Host;
+        if (requestBase is { IsAbsoluteUri: true } && !string.Equals(requestBase.Host, callbackHost, StringComparison.OrdinalIgnoreCase))
+            throw new ConnectException($"Open this page on {new Uri(redirectUri).GetLeftPart(UriPartial.Authority)} to connect: the callback address is there, and the browser check that protects Connect only works on the same address.");
         Prune();
 
         var state = Pkce.NewState();
         var verifier = oauth.UsesPkce ? Pkce.NewVerifier() : null;
-        _pending[state] = new Pending(user.LocalID, oauth.ID, redirectUri, verifier, _time.GetUtcNow() + StateLifetime);
+        _pending[state] = new Pending(user.LocalID, oauth.ID, redirectUri, verifier, _time.GetUtcNow() + StateLifetime, browserNonce);
         _logger.LogDebug("{User} started connecting {Tracker}; the callback is {Callback}.", user.Username, oauth.Name, redirectUri);
         return oauth.BuildAuthorizeUrl(client, redirectUri, state, verifier is null ? null : Pkce.PlainChallenge(verifier));
     }
 
     /// <summary>
-    /// Finishes connecting: checks the state, exchanges the code and saves
-    /// the tokens to the user who started it. Never throws for a bad request.
+    /// Finishes connecting: checks the state and the browser's nonce,
+    /// exchanges the code and saves the tokens to the user who started it.
+    /// Never throws for a bad request.
     /// </summary>
-    public async Task<ConnectResult> CompleteAsync(string? state, string? code, string? error, CancellationToken cancellationToken)
+    /// <param name="state">The state value the tracker sent back.</param>
+    /// <param name="code">The authorization code.</param>
+    /// <param name="error">The tracker's error, if it refused.</param>
+    /// <param name="browserNonce">The nonce cookie this browser holds for a tracker ID.</param>
+    /// <param name="cancellationToken">Stops the exchange.</param>
+    public async Task<ConnectResult> CompleteAsync(string? state, string? code, string? error, Func<string, string?> browserNonce, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(state))
         {
@@ -164,6 +191,13 @@ public sealed class ConnectService
         }
 
         var oauth = _trackers[pending.Tracker];
+        var nonce = browserNonce(pending.Tracker);
+        if (nonce is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(nonce), Encoding.ASCII.GetBytes(pending.BrowserNonce)))
+        {
+            _logger.LogWarning("A Connect callback for {Tracker} came to a browser other than the one that pressed Connect; refused.", oauth.Name);
+            return new(false, oauth.Name, "This link was started in another browser (or this browser's cookies were cleared). Press Connect again on the Connect page, in this browser.");
+        }
+
         if (pending.ExpiresAt <= _time.GetUtcNow())
             return new(false, oauth.Name, $"This Connect took longer than {StateLifetime.TotalMinutes:0} minutes. Start again.");
 
@@ -331,5 +365,5 @@ public sealed class ConnectService
         return clean.Length is 0 ? "no reason given" : clean;
     }
 
-    private sealed record Pending(int UserID, string Tracker, string RedirectUri, string? Verifier, DateTimeOffset ExpiresAt);
+    private sealed record Pending(int UserID, string Tracker, string RedirectUri, string? Verifier, DateTimeOffset ExpiresAt, string BrowserNonce);
 }

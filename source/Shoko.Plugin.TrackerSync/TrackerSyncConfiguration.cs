@@ -129,30 +129,30 @@ public class TrackerSyncConfiguration : IPluginConfiguration
     public ConfigurationActionResult ConnectMyAnimeList(ConfigurationActionContext<TrackerSyncConfiguration> context)
         => StartConnect(context, TrackerIDs.MyAnimeList);
 
+    // Connect binds the attempt to the browser with a cookie, which a settings action cannot set,
+    // so the buttons open the Connect page, where Connect is pressed.
     private static ConfigurationActionResult StartConnect(ConfigurationActionContext<TrackerSyncConfiguration> context, string tracker)
     {
         if (context.User is not { } user)
             return new("Sign in to Shoko to connect a tracker.", DisplayColorTheme.Warning);
         try
         {
-            var connect = context.PluginManager.GetRequiredService<ConnectService>();
-            var url = connect.Start(user, tracker, context.Uri);
+            var page = context.Uri is { IsAbsoluteUri: true } uri ? new Uri(uri, ConnectPagePath).ToString() : ConnectPagePath;
+            var name = tracker == TrackerIDs.Anilist ? "AniList" : "MyAnimeList";
             return new ConfigurationActionResult
             {
-                Messages = [new() { Message = $"The authorize page opens in a new tab. It saves the token to {user.Username}'s own settings.", Theme = DisplayColorTheme.Primary }],
-                Redirect = new ConfigurationActionRedirect { Location = url, OpenInNewTab = true },
+                Messages = [new() { Message = $"The Connect page opens in a new tab: press Connect {name} there. It saves the token to {user.Username}'s own settings.", Theme = DisplayColorTheme.Primary }],
+                Redirect = new ConfigurationActionRedirect { Location = page, OpenInNewTab = true },
             };
-        }
-        catch (ConnectException ex)
-        {
-            return new(ex.Message, DisplayColorTheme.Warning);
         }
         catch (Exception ex)
         {
-            context.Logger.LogError(ex, "Unable to start connecting {Tracker}.", tracker);
-            return new("Unable to start connecting; see the log.", DisplayColorTheme.Danger);
+            context.Logger.LogError(ex, "Unable to open the Connect page for {Tracker}.", tracker);
+            return new("Unable to open the Connect page; see the log.", DisplayColorTheme.Danger);
         }
     }
+
+    internal const string ConnectPagePath = "/plugin/tracker-sync/connect";
 
     internal const string DefaultMappingsUrl = "https://github.com/anibridge/anibridge-mappings/releases/download/v3/mappings.min.json";
 

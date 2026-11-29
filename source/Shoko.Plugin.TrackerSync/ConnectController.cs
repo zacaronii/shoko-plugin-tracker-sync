@@ -105,7 +105,16 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
             return Unauthorized();
         try
         {
-            return new ConnectStart(connect.Start(user, tracker, RequestBase(Request)));
+            // Bind the attempt to this browser: a random nonce in an HttpOnly cookie, which the
+            // tracker's redirect back (a top-level navigation, so SameSite=Lax sends it) must bring.
+            // The same nonce is reused while the cookie lives, so a page that prepares its links
+            // again (on focus) keeps the earlier links working.
+            var cookie = ConnectService.NonceCookieName(tracker ?? string.Empty);
+            var nonce = Request.Cookies[cookie] is { } existing && ConnectService.IsValidNonce(existing) ? existing : Pkce.NewState();
+            var requestBase = RequestBase(Request);
+            var url = connect.Start(user, tracker!, requestBase, nonce);
+            Response.Cookies.Append(cookie, nonce, NonceCookieOptions(Request, connect.CallbackUrl(requestBase)));
+            return new ConnectStart(url);
         }
         catch (ConnectException ex)
         {
@@ -157,6 +166,22 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
 
     private IUser? CurrentUser()
         => int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id > 0 ? users.GetUserByID(id) : null;
+
+    /// <summary>
+    /// The nonce cookie: HttpOnly, SameSite=Lax, Secure when the page or the
+    /// callback is https, for the whole site (the start call is under
+    /// <c>/api</c>, the callback under <c>/plugin</c>), for as long as a
+    /// state value lives.
+    /// </summary>
+    internal static CookieOptions NonceCookieOptions(HttpRequest request, string callbackUrl) => new()
+    {
+        HttpOnly = true,
+        SameSite = SameSiteMode.Lax,
+        Secure = request.IsHttps || callbackUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase),
+        Path = (request.PathBase.HasValue ? request.PathBase.Value!.TrimEnd('/') : string.Empty) + "/",
+        MaxAge = ConnectService.StateLifetime,
+        IsEssential = true,
+    };
 
     internal static Uri RequestBase(HttpRequest request)
         => new UriBuilder(request.Scheme, request.Host.Host, request.Host.Port ?? (request.Scheme == "https" ? 443 : 80), request.PathBase.Value ?? string.Empty).Uri;
@@ -231,7 +256,8 @@ public sealed record ConnectError(string Message);
 /// The pages: the Connect page, which signs in with the Web UI's stored API
 /// key, and the callback the trackers send the browser to. The callback has
 /// no Shoko sign-in (the tracker's redirect cannot carry one); the single-use
-/// state value made by a signed-in Start is what binds it to a user.
+/// state value made by a signed-in Start binds it to a user, and the nonce
+/// cookie set by that Start binds it to the browser.
 /// </summary>
 [ApiController]
 [AllowAnonymous]
@@ -251,7 +277,7 @@ public class ConnectPageController(ConnectService connect) : ControllerBase
     [HttpGet("callback")]
     public async Task<ContentResult> Callback([FromQuery] string? code, [FromQuery] string? state, [FromQuery] string? error, CancellationToken cancellationToken)
     {
-        var result = await connect.CompleteAsync(state, code, error, cancellationToken).ConfigureAwait(false);
+        var result = await connect.CompleteAsync(state, code, error, tracker => Request.Cookies[ConnectService.NonceCookieName(tracker)], cancellationToken).ConfigureAwait(false);
         NoStore(Response);
         Response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
         var page = ConnectPages.Result(result);
