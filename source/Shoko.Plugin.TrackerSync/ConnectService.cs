@@ -129,7 +129,7 @@ public sealed class ConnectService
         var state = Pkce.NewState();
         var verifier = oauth.UsesPkce ? Pkce.NewVerifier() : null;
         _pending[state] = new Pending(user.LocalID, oauth.ID, redirectUri, verifier, _time.GetUtcNow() + StateLifetime);
-        _logger.LogInformation("{User} started connecting {Tracker}; the callback is {Callback}.", user.Username, oauth.Name, redirectUri);
+        _logger.LogDebug("{User} started connecting {Tracker}; the callback is {Callback}.", user.Username, oauth.Name, redirectUri);
         return oauth.BuildAuthorizeUrl(client, redirectUri, state, verifier is null ? null : Pkce.PlainChallenge(verifier));
     }
 

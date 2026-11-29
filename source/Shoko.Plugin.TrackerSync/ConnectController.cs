@@ -279,7 +279,9 @@ internal static class ConnectPages
           .ok { color: var(--ok); } .bad { color: var(--bad); }
           button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; margin-right: 8px; }
           button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-          button:disabled { opacity: 0.45; cursor: not-allowed; }
+          button:disabled, a.button.waiting { opacity: 0.45; cursor: not-allowed; }
+          a.button { display: inline-block; font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); text-decoration: none; margin-right: 8px; }
+          a.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
           .field { display: block; margin: 10px 0; }
           .field span { display: block; margin-bottom: 4px; }
           .field input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
@@ -343,12 +345,21 @@ internal static class ConnectPages
               return r.json().then(function (body) { if (!r.ok) throw new Error(body && (body.Message || body.message) || ("HTTP " + r.status)); return body; });
             });
           }
-          function connect(id) {
-            var w = window.open("", "_blank");
+          // The tracker's approve page is prepared before the click and opened by a
+          // plain link: browsers (Safari above all) drop a window opened in a click
+          // and only pointed somewhere after a request, and Shoko's Web UI shows this
+          // page in a frame that may open new tabs but not leave the frame.
+          function connectLink(id, label) {
+            var a = el("a", label, "button primary waiting");
+            a.target = "_blank"; a.rel = "noopener noreferrer";
+            a.setAttribute("aria-disabled", "true");
+            a.addEventListener("click", function (ev) { if (a.getAttribute("aria-disabled") === "true") ev.preventDefault(); });
             call("POST", "/" + id + "/start").then(function (body) {
-              var url = body.Url || body.url;
-              if (w) { w.opener = null; w.location.href = url; } else { try { window.top.location.href = url; } catch (e) { location.href = url; } }
-            }).catch(function (e) { if (w) w.close(); fail(e.message); });
+              a.href = body.Url || body.url;
+              a.removeAttribute("aria-disabled");
+              a.className = "button primary";
+            }).catch(function (e) { fail(e.message); });
+            return a;
           }
           function toggle(id, field, label, enabled, dryRun) {
             var p = el("p"); var l = el("label"); var c = el("input"); c.type = "checkbox";
@@ -373,18 +384,15 @@ internal static class ConnectPages
               var card = el("div", null, "card");
               card.appendChild(el("h2", get("Name")));
               if (get("Connected")) {
-                card.appendChild(el("p", "Connected" + (get("AccountName") ? " as " + get("AccountName") : "") + ".", "ok"));
+                card.appendChild(el("p", "\u25CF Connected" + (get("AccountName") ? " as " + get("AccountName") : "") + ".", "ok"));
                 card.appendChild(toggle(get("Tracker"), "Enabled", "Sync my watches to " + get("Name"), get("Enabled"), get("DryRun")));
                 card.appendChild(toggle(get("Tracker"), "DryRun", "Dry run: only log what would be sent", get("Enabled"), get("DryRun")));
               } else {
-                card.appendChild(el("p", "Not connected.", "muted"));
+                card.appendChild(el("p", "\u25CB Not connected. Press Connect, approve on " + get("Name") + " in the new tab, then come back here.", "muted"));
               }
               if (get("Status")) card.appendChild(el("p", get("Status"), "bad"));
               if (!get("ClientConfigured")) { card.appendChild(el("p", "The plugin has no client ID for this tracker yet.", "bad")); }
-              var b = el("button", get("Connected") ? "Connect again" : "Connect", "primary");
-              b.disabled = !get("ClientConfigured");
-              b.addEventListener("click", function () { connect(get("Tracker")); });
-              card.appendChild(b);
+              if (get("ClientConfigured")) card.appendChild(connectLink(get("Tracker"), get("Connected") ? "Connect again" : "Connect " + get("Name")));
               if (get("Connected")) { var d = el("button", "Disconnect"); d.addEventListener("click", function () { disconnect(get("Tracker")); }); card.appendChild(d); }
               list.appendChild(card);
             });
