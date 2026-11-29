@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Threading;
@@ -21,7 +22,7 @@ namespace Shoko.Plugin.TrackerSync;
 [ApiController]
 [Authorize]
 [Route("api/plugin/tracker-sync/connect")]
-public class ConnectController(ConnectService connect, IUserService users, ConfigurationProvider<TrackerSyncConfiguration> configuration) : ControllerBase
+public class ConnectController(ConnectService connect, IUserService users, ConfigurationProvider<TrackerSyncConfiguration> configuration, RecentSyncLog recent) : ControllerBase
 {
     /// <summary>
     /// The trackers' API clients, for an admin: the client IDs, whether each
@@ -91,7 +92,41 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
         {
         }
 
-        return new ConnectStatus(user.Username, callback, connect.GetConnections(user));
+        var excluded = connect.GetExcluded(user).Select(id => new ExcludedSeries(id, recent.NameOf(user.LocalID, id))).ToList();
+        return new ConnectStatus(user.Username, callback, connect.GetConnections(user), connect.GetOptions(user), excluded, recent.Get(user.LocalID));
+    }
+
+    /// <summary>
+    /// Sets the signed-in user's options for both trackers; a missing value keeps one.
+    /// </summary>
+    /// <param name="body">The new values.</param>
+    [HttpPut("options")]
+    public ActionResult SaveOptions([FromBody] SyncOptions body)
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        connect.SetOptions(user, body);
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Adds a series to, or takes it off, the signed-in user's never-sync list.
+    /// </summary>
+    /// <param name="body">The AniDB anime ID and whether to exclude it.</param>
+    [HttpPost("exclusions")]
+    public ActionResult SetExclusion([FromBody] ExclusionChange body)
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        try
+        {
+            connect.SetExcluded(user, body.AnidbID, body.Exclude);
+            return NoContent();
+        }
+        catch (ConnectException ex)
+        {
+            return BadRequest(new ConnectError(ex.Message));
+        }
     }
 
     /// <summary>
@@ -191,7 +226,38 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
 /// <param name="Username">The Shoko user.</param>
 /// <param name="CallbackUrl">The redirect URL to register at AniList and MyAnimeList.</param>
 /// <param name="Trackers">One entry per tracker.</param>
-public sealed record ConnectStatus(string Username, string? CallbackUrl, IReadOnlyList<TrackerConnection> Trackers);
+/// <param name="Options">The user's options for both trackers.</param>
+/// <param name="Excluded">The user's never-sync list.</param>
+/// <param name="Recent">The user's recent syncs, newest first.</param>
+public sealed record ConnectStatus(string Username, string? CallbackUrl, IReadOnlyList<TrackerConnection> Trackers, SyncOptions? Options = null, IReadOnlyList<ExcludedSeries>? Excluded = null, IReadOnlyList<RecentSync>? Recent = null);
+
+/// <summary>A series on the never-sync list.</summary>
+/// <param name="AnidbID">The AniDB anime ID.</param>
+/// <param name="Name">Its name, when a recent sync showed it.</param>
+public sealed record ExcludedSeries(int AnidbID, string? Name);
+
+/// <summary>A user's options for both trackers; a <c>null</c> keeps one when saving.</summary>
+public sealed class SyncOptions
+{
+    /// <summary>Sync rewatches.</summary>
+    public bool? SyncRewatches { get; set; }
+
+    /// <summary>Resume paused/dropped shows when you watch more.</summary>
+    public bool? ResumePausedDropped { get; set; }
+
+    /// <summary>Make new entries private (AniList).</summary>
+    public bool? MakeNewEntriesPrivate { get; set; }
+}
+
+/// <summary>A change to the never-sync list.</summary>
+public sealed class ExclusionChange
+{
+    /// <summary>The AniDB anime ID.</summary>
+    public int AnidbID { get; set; }
+
+    /// <summary><c>true</c> adds it, <c>false</c> takes it off.</summary>
+    public bool Exclude { get; set; } = true;
+}
 
 /// <summary>The trackers' API clients, without the secrets.</summary>
 public sealed class ClientSettings
@@ -334,6 +400,9 @@ internal static class ConnectPages
           <h1>Connect AniList and MyAnimeList</h1>
           <p id="who" class="muted">Loading…</p>
           <div id="trackers"></div>
+          <div class="card" id="options" hidden></div>
+          <div class="card" id="excluded" hidden></div>
+          <div class="card" id="recent" hidden></div>
           <form class="card" id="clients" hidden>
             <details id="clientsDetails" open>
             <summary id="clientsSummary"><strong>API clients</strong></summary>
@@ -426,6 +495,49 @@ internal static class ConnectPages
             if (!since) return el("p", "Live: the start time is recorded with the next watch.", "muted");
             return el("p", "Live since " + new Date(since).toLocaleString() + ". Nothing watched before this is sent.", "muted");
           }
+          function send(method, path, body) {
+            return fetch(base + path, { method: method, headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })
+              .then(function (r) {
+                if (r.ok) { load(); return; }
+                return r.json().then(function (b) { throw new Error((b && (b.Message || b.message)) || ("Saving failed: HTTP " + r.status)); }, function () { throw new Error("Saving failed: HTTP " + r.status); });
+              }).catch(function (e) { fail(e.message); });
+          }
+          function pick(o, k) { return o[k] !== undefined ? o[k] : o[k.charAt(0).toLowerCase() + k.slice(1)]; }
+          function exclude(id, on) { send("POST", "/exclusions", { AnidbID: id, Exclude: on }); }
+          function renderOptions(o) {
+            var card = document.getElementById("options"); card.textContent = ""; card.hidden = false;
+            card.appendChild(el("h2", "Options (both trackers)"));
+            [["SyncRewatches", "Sync rewatches: watching episode 1 of a completed anime again starts a rewatch"],
+             ["ResumePausedDropped", "Resume paused/dropped shows when you watch more (off: their status is left alone)"],
+             ["MakeNewEntriesPrivate", "Make new entries private (AniList only: MyAnimeList has no private flag)"]].forEach(function (f) {
+              var p = el("p"); var l = el("label"); var c = el("input"); c.type = "checkbox"; c.checked = !!pick(o, f[0]);
+              c.addEventListener("change", function () { var b = {}; b[f[0]] = c.checked; send("PUT", "/options", b); });
+              l.appendChild(c); l.appendChild(document.createTextNode(" " + f[1])); p.appendChild(l); card.appendChild(p);
+            });
+          }
+          function renderExcluded(list) {
+            var card = document.getElementById("excluded"); card.textContent = ""; card.hidden = false;
+            card.appendChild(el("h2", "Never sync these series"));
+            if (!list.length) card.appendChild(el("p", "None. Add one from the recent syncs below, or by its AniDB ID.", "muted"));
+            list.forEach(function (x) {
+              var id = pick(x, "AnidbID"), name = pick(x, "Name");
+              var p = el("p", (name ? name + " " : "") + "(AniDB " + id + ") ");
+              var b = el("button", "Remove"); b.addEventListener("click", function () { exclude(id, false); }); p.appendChild(b); card.appendChild(p);
+            });
+            var form = el("p"); var input = el("input"); input.type = "number"; input.min = "1"; input.placeholder = "AniDB anime ID";
+            var add = el("button", "Add"); add.addEventListener("click", function () { var v = parseInt(input.value, 10); if (v > 0) exclude(v, true); });
+            form.appendChild(input); form.appendChild(document.createTextNode(" ")); form.appendChild(add); card.appendChild(form);
+          }
+          function renderRecent(rows) {
+            var card = document.getElementById("recent"); card.textContent = ""; card.hidden = false;
+            card.appendChild(el("h2", "Recent syncs"));
+            if (!rows.length) { card.appendChild(el("p", "Nothing since Shoko started.", "muted")); return; }
+            rows.forEach(function (r) {
+              var id = pick(r, "AnidbID");
+              var p = el("p", new Date(pick(r, "At")).toLocaleString() + " \u00B7 " + pick(r, "Tracker") + " \u00B7 " + pick(r, "Series") + " episode " + pick(r, "Episode") + ": " + pick(r, "Result") + " ");
+              var b = el("button", "Never sync this series"); b.addEventListener("click", function () { exclude(id, true); }); p.appendChild(b); card.appendChild(p);
+            });
+          }
           function disconnect(id) { call("POST", "/" + id + "/disconnect").then(load).catch(function (e) { fail(e.message); }); }
           function render(status) {
             document.getElementById("who").textContent = "Signed in to Shoko as " + (status.Username || status.username) + ". The tokens are saved to this user only.";
@@ -453,6 +565,9 @@ internal static class ConnectPages
               if (get("Connected")) { var d = el("button", "Disconnect"); d.addEventListener("click", function () { disconnect(get("Tracker")); }); card.appendChild(d); }
               list.appendChild(card);
             });
+            renderOptions(status.Options || status.options || {});
+            renderExcluded(status.Excluded || status.excluded || []);
+            renderRecent(status.Recent || status.recent || []);
           }
           var clientsShownOnce = false;
           function loadClients() {

@@ -103,6 +103,8 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             );
         });
 
+        serviceCollection.AddSingleton<RecentSyncLog>();
+
         serviceCollection.AddSingleton(provider =>
         {
             var paths = provider.GetRequiredService<PluginPaths<Plugin>>();
@@ -133,7 +135,7 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             return new TrackerLanes([
                 SyncQueue.AnilistLane(anilist, store, () => config.Load(), provider.GetRequiredService<ILogger<SyncQueue>>()),
                 SyncQueue.MalLane(mal, malAccounts),
-            ], provider.GetRequiredService<PluginStateStore>());
+            ], provider.GetRequiredService<PluginStateStore>(), provider.GetRequiredService<RecentSyncLog>());
         });
 
         serviceCollection.AddSingleton(provider =>

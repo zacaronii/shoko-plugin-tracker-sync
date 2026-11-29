@@ -323,6 +323,53 @@ public sealed class ConnectService
     }
 
     /// <summary>
+    /// The user's options for both trackers.
+    /// </summary>
+    public SyncOptions GetOptions(IUser user)
+    {
+        var s = _store.Load(user);
+        return new SyncOptions { SyncRewatches = s.SyncRewatches, ResumePausedDropped = s.ResumePausedDropped, MakeNewEntriesPrivate = s.MakeNewEntriesPrivate };
+    }
+
+    /// <summary>
+    /// Sets the user's options for both trackers; a <c>null</c> keeps one.
+    /// </summary>
+    public void SetOptions(IUser user, SyncOptions options)
+    {
+        _store.Update(user, c =>
+        {
+            c.SyncRewatches = options.SyncRewatches ?? c.SyncRewatches;
+            c.ResumePausedDropped = options.ResumePausedDropped ?? c.ResumePausedDropped;
+            c.MakeNewEntriesPrivate = options.MakeNewEntriesPrivate ?? c.MakeNewEntriesPrivate;
+        });
+        _logger.LogInformation("{User} set options: rewatches {Rewatches}, resume paused/dropped {Resume}, new entries private {Private}.", user.Username, options.SyncRewatches?.ToString() ?? "kept", options.ResumePausedDropped?.ToString() ?? "kept", options.MakeNewEntriesPrivate?.ToString() ?? "kept");
+    }
+
+    /// <summary>
+    /// The user's never-sync list.
+    /// </summary>
+    public IReadOnlyList<int> GetExcluded(IUser user) => [.. (_store.Load(user).ExcludedAnidbIDs ?? []).Distinct().Order()];
+
+    /// <summary>
+    /// Adds a series to, or takes it off, the user's never-sync list.
+    /// </summary>
+    /// <exception cref="ConnectException">The ID is not an AniDB anime ID.</exception>
+    public void SetExcluded(IUser user, int anidbID, bool excluded)
+    {
+        if (anidbID <= 0)
+            throw new ConnectException("An AniDB anime ID is a positive number, as in anidb.net/anime/12345.");
+        _store.Update(user, c =>
+        {
+            var list = new List<int>(c.ExcludedAnidbIDs ?? []);
+            list.RemoveAll(id => id == anidbID);
+            if (excluded)
+                list.Add(anidbID);
+            c.ExcludedAnidbIDs = [.. list.Order()];
+        });
+        _logger.LogInformation("{User} {Change} AniDB {AnidbID} {Where} their never-sync list.", user.Username, excluded ? "added" : "removed", anidbID, excluded ? "to" : "from");
+    }
+
+    /// <summary>
     /// The user's connections, for the Connect page. No tokens.
     /// </summary>
     public IReadOnlyList<TrackerConnection> GetConnections(IUser user)

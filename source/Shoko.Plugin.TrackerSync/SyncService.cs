@@ -31,6 +31,8 @@ public enum SyncOutcome
     Undone,
     /// <summary>An undo was not sent: the entry was changed on the tracker since.</summary>
     LeftAlone,
+    /// <summary>The user excluded the series; nothing was asked.</summary>
+    Excluded,
 }
 
 /// <summary>
@@ -125,6 +127,12 @@ public sealed class SyncService
     {
         if (account is null || string.IsNullOrWhiteSpace(account.Token))
             return [new(SyncOutcome.Inactive)];
+
+        if (account.Excluded.Contains(snapshot.AnidbAnimeID))
+        {
+            _logger.LogInformation("Skipped {Tracker} for {User}: {Series} (AniDB {AnidbID}) is on their never-sync list.", _client.Name, username, snapshot.SeriesName, snapshot.AnidbAnimeID);
+            return [new(SyncOutcome.Excluded)];
+        }
 
         // Going live never sends the past: a watch (or a queued or retried one)
         // from before live sync was turned on stays a dry-run matter.
@@ -280,7 +288,7 @@ public sealed class SyncService
         return new SentChange(media.ID, prior, update.Status ?? prior?.Status ?? ListStatus.Current, after, episodes, dryRun);
     }
 
-    private static string EpisodeLabel(SeriesSnapshot snapshot)
+    internal static string EpisodeLabel(SeriesSnapshot snapshot)
         => snapshot.Scope is EpisodeScope.Special ? $"S{snapshot.TriggerEpisodeNumber}" : snapshot.TriggerEpisodeNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static string Describe(TrackerMedia media)

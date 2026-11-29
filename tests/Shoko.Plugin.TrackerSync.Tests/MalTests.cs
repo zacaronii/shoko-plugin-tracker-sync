@@ -371,7 +371,7 @@ public class BothTrackersTests
 {
     private sealed record World(SyncQueue Queue, FakeAnilist Anilist, FakeMal Mal, FakeShoko Shoko, MemoryStore Store, ManualClock Clock);
 
-    private static World Setup(Action<TrackerSyncUserConfiguration> settings)
+    private static World Setup(Action<TrackerSyncUserConfiguration> settings, RecentSyncLog? recent = null)
     {
         var config = MalMake.Config();
         var shoko = new FakeShoko();
@@ -399,7 +399,7 @@ public class BothTrackersTests
             SyncQueue.AnilistLane(Make.Sync(anilist, mappings, config), store, () => config, NullLogger.Instance),
             SyncQueue.MalLane(Make.Sync(mal, mappings, config), new MalAccountSource(mal, store, () => config, clock, NullLogger.Instance)),
         };
-        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, lanes, clock, NullLogger.Instance);
+        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, lanes, clock, NullLogger.Instance, recent: recent);
         return new(queue, anilistFake, malFake, shoko, store, clock);
     }
 
@@ -489,6 +489,32 @@ public class BothTrackersTests
         Assert.Equal(FakeMal.NewToken, w.Store.Get(1).MalAccessToken);
         Assert.Single(w.Mal.Patches);
         Assert.Equal(1, w.Mal.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task ExcludedSeries_IsNeverSynced_AndTheRecentLogSaysSo()
+    {
+        var recent = new RecentSyncLog();
+        var w = Setup(c => c.ExcludedAnidbIDs = [10], recent);
+        await Watch(w, 11);
+
+        Assert.Empty(w.Anilist.Requests);
+        Assert.DoesNotContain(w.Mal.Requests, r => r.Uri.AbsolutePath.StartsWith("/v2/anime"));
+        var rows = recent.Get(1);
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal((10, "excluded; never synced"), (r.AnidbID, r.Result)));
+    }
+
+    [Fact]
+    public async Task RecentLog_KeepsWhatHappened_PerTracker()
+    {
+        var recent = new RecentSyncLog();
+        var w = Setup(_ => { }, recent);
+        await Watch(w, 11);
+        var rows = recent.Get(1);
+        Assert.Contains(rows, r => r.Tracker == "AniList" && r.Result == "updated" && r.Episode == "1" && r.Series == "Test Anime");
+        Assert.Contains(rows, r => r.Tracker == "MyAnimeList" && r.Result == "updated");
+        Assert.Empty(recent.Get(2));
     }
 
     [Fact]

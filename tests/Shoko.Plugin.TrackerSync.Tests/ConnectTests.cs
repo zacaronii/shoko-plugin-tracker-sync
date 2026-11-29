@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Shoko.Abstractions.User;
 
 namespace Shoko.Plugin.TrackerSync.Tests;
@@ -286,7 +287,32 @@ public class ConnectTests
         Assert.NotEmpty(w.Connect.Start(w.Alice, "anilist", new Uri("http://shoko.example.test:8111/"), Nonce));
     }
 
-    private static ConnectController Controller(World w, DefaultHttpContext http, bool admin = false)
+    [Fact]
+    public void ExclusionsAndOptions_ThroughTheApi()
+    {
+        var w = Setup();
+        var recent = new RecentSyncLog();
+        recent.Add(1, new RecentSync(w.Clock.Now, "AniList", "Some Show", 4242, "3", "updated"));
+        var controller = Controller(w, Http(), recent: recent);
+
+        Assert.IsType<NoContentResult>(controller.SetExclusion(new ExclusionChange { AnidbID = 4242 }));
+        Assert.IsType<NoContentResult>(controller.SetExclusion(new ExclusionChange { AnidbID = 7 }));
+        Assert.IsType<NoContentResult>(controller.SetExclusion(new ExclusionChange { AnidbID = 7, Exclude = false }));
+        Assert.IsType<BadRequestObjectResult>(controller.SetExclusion(new ExclusionChange { AnidbID = 0 }));
+        Assert.Equal([4242], w.Store.Get(1).ExcludedAnidbIDs);
+
+        Assert.IsType<NoContentResult>(controller.SaveOptions(new SyncOptions { ResumePausedDropped = true }));
+        Assert.True(w.Store.Get(1).ResumePausedDropped);
+        Assert.False(w.Store.Get(1).SyncRewatches);
+
+        var status = controller.GetStatus().Value!;
+        Assert.Equal(new ExcludedSeries(4242, "Some Show"), Assert.Single(status.Excluded!));
+        Assert.True(status.Options!.ResumePausedDropped);
+        Assert.False(status.Options.MakeNewEntriesPrivate);
+        Assert.Single(status.Recent!);
+    }
+
+    private static ConnectController Controller(World w, DefaultHttpContext http, bool admin = false, RecentSyncLog? recent = null)
     {
         var users = new Moq.Mock<Shoko.Abstractions.User.Services.IUserService>();
         var alice = new Moq.Mock<IUser>();
@@ -296,7 +322,7 @@ public class ConnectTests
         users.Setup(u => u.GetUserByID(1)).Returns(alice.Object);
         http.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, "1")], "test"));
         var configuration = new Shoko.Abstractions.Config.ConfigurationProvider<TrackerSyncConfiguration>(new Moq.Mock<Shoko.Abstractions.Config.Services.IConfigurationService>().Object);
-        return new ConnectController(w.Connect, users.Object, configuration) { ControllerContext = new() { HttpContext = http } };
+        return new ConnectController(w.Connect, users.Object, configuration, recent ?? new RecentSyncLog()) { ControllerContext = new() { HttpContext = http } };
     }
 
     private static DefaultHttpContext Http(string scheme = "http", string host = "192.0.2.10:8111", string? cookie = null)

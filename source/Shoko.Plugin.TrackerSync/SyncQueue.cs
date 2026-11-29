@@ -46,7 +46,8 @@ public sealed record TrackerLane(
 /// </summary>
 /// <param name="Lanes">One per tracker.</param>
 /// <param name="State">What is kept between restarts; <c>null</c> keeps it in memory only.</param>
-public sealed record TrackerLanes(IReadOnlyList<TrackerLane> Lanes, PluginStateStore? State = null);
+/// <param name="Recent">The users' recent syncs, for the Connect page.</param>
+public sealed record TrackerLanes(IReadOnlyList<TrackerLane> Lanes, PluginStateStore? State = null, RecentSyncLog? Recent = null);
 
 /// <summary>
 /// Listens for Shoko users watching episodes, gathers the events of one
@@ -92,6 +93,8 @@ public sealed class SyncQueue : BackgroundService
 
     private readonly PluginStateStore _state;
 
+    private readonly RecentSyncLog _recent;
+
     // Bumped on every change to _pending; the jobs are saved when it moved.
     private long _jobsVersion;
 
@@ -116,7 +119,7 @@ public sealed class SyncQueue : BackgroundService
         ConfigurationProvider<TrackerSyncConfiguration> configurationProvider,
         TrackerLanes lanes,
         ILogger<SyncQueue> logger
-    ) : this(userData, users, metadata, () => configurationProvider.Load(), lanes.Lanes, TimeProvider.System, logger, lanes.State) { }
+    ) : this(userData, users, metadata, () => configurationProvider.Load(), lanes.Lanes, TimeProvider.System, logger, lanes.State, lanes.Recent) { }
 
     /// <summary>
     /// A queue with AniList only, read from the user's own settings and the
@@ -141,9 +144,11 @@ public sealed class SyncQueue : BackgroundService
         IReadOnlyList<TrackerLane> lanes,
         TimeProvider time,
         ILogger logger,
-        PluginStateStore? state = null
+        PluginStateStore? state = null,
+        RecentSyncLog? recent = null
     )
     {
+        _recent = recent ?? new RecentSyncLog();
         _state = state ?? PluginStateStore.InMemory(logger);
         _userData = userData;
         foreach (var saved in _state.Jobs)
@@ -404,6 +409,7 @@ public sealed class SyncQueue : BackgroundService
         foreach (var lane in lanes)
         {
             var name = lane.Sync.Tracker.Name;
+            void Note(string result) => _recent.Add(user.LocalID, new RecentSync(_time.GetUtcNow(), name, snapshot.SeriesName, snapshot.AnidbAnimeID, SyncService.EpisodeLabel(snapshot), result));
             try
             {
                 var account = Live(lane, user, await lane.Account(user, cancellationToken).ConfigureAwait(false));
@@ -423,21 +429,25 @@ public sealed class SyncQueue : BackgroundService
                 {
                     if (result.Change is { } change)
                         Remember(new SentRecord(job.UserID, lane.ID, job.SeriesID, change, _time.GetUtcNow(), 0, snapshot.Scope));
+                    Note(RecentSyncLog.Describe(result.Outcome));
                 }
             }
             catch (TrackerAuthException ex) when (lane.TokenRefused is not null)
             {
                 _logger.LogWarning("{Tracker} sync for user {UserID}, series {SeriesID} failed: {Message}", name, job.UserID, job.SeriesID, ex.Message);
                 RefuseToken(lane, user, ex.Message);
+                Note("token refused: reconnect needed");
             }
             catch (TrackerException ex) when (ex.IsTransient && job.Attempt < MaxAttempts)
             {
                 _logger.LogWarning("{Tracker} sync for user {UserID}, series {SeriesID} failed ({Message}); trying again in {Delay}.", name, job.UserID, job.SeriesID, ex.Message, RetryDelay * job.Attempt);
                 retry.Add(lane.ID);
+                Note($"failed, tried again in {(RetryDelay * job.Attempt).TotalMinutes:0} minutes: {ex.Message}");
             }
             catch (TrackerException ex)
             {
                 _logger.LogWarning("{Tracker} sync for user {UserID}, series {SeriesID} failed: {Message}", name, job.UserID, job.SeriesID, ex.Message);
+                Note($"failed: {ex.Message}");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -524,6 +534,12 @@ public sealed class SyncQueue : BackgroundService
     private async Task UndoOnLaneAsync(TrackerLane lane, TrackerAccount account, IUser user, Job job, string seriesName, int number, EpisodeScope scope, string? watchedState, CancellationToken cancellationToken)
     {
         var name = lane.Sync.Tracker.Name;
+        if (_metadata.GetShokoSeriesByID(job.SeriesID) is { } excludedSeries && account.Excluded.Contains(excludedSeries.AnidbAnimeID))
+        {
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the series is on their never-sync list; nothing changed on {Tracker}.", seriesName, number, user.Username, name);
+            return;
+        }
+
         if (account.UndoWindow <= TimeSpan.Zero)
         {
             _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} undo window is off; nothing changed.", seriesName, number, user.Username, name);

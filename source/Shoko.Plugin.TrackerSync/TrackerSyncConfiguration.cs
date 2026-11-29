@@ -384,6 +384,13 @@ public abstract class AnilistUserSettings
     public bool ResumePausedDropped { get; set; }
 
     /// <summary>
+    /// Series never synced for this user, by AniDB anime ID, on both
+    /// trackers. Set on the Connect page.
+    /// </summary>
+    [Display(Name = "Never sync these series (AniDB IDs)", Description = "For both trackers: watches of these AniDB anime are never sent, and their undos never run. The Connect page adds them from the recent syncs or by ID.")]
+    public List<int> ExcludedAnidbIDs { get; set; } = [];
+
+    /// <summary>
     /// Whether an entry the plugin adds is made private on AniList.
     /// </summary>
     [Display(Name = "Make new entries private", Description = "AniList: an entry the plugin adds to your list is marked private. Existing entries keep their setting. MyAnimeList has no private flag for list entries, so this does nothing there.")]
@@ -416,7 +423,10 @@ public abstract class AnilistUserSettings
     /// The AniList account these settings describe.
     /// </summary>
     internal TrackerAccount ToAnilistAccount(DateTimeOffset? liveSince)
-        => new(AccessToken!, DryRun, SyncRewatches, UndoWindow(UndoWindowMinutes), liveSince, ResumePausedDropped, MakeNewEntriesPrivate);
+        => new(AccessToken!, DryRun, SyncRewatches, UndoWindow(UndoWindowMinutes), liveSince, ResumePausedDropped, MakeNewEntriesPrivate) { Excluded = ExcludedSet };
+
+    /// <summary>The never-sync list as a set.</summary>
+    internal IReadOnlySet<int> ExcludedSet => new HashSet<int>(ExcludedAnidbIDs ?? []);
 
     /// <summary>
     /// The undo window, from minutes kept in the settings.

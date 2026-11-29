@@ -186,6 +186,9 @@ public class TrackerAuthException(string message) : TrackerException(message, is
 /// <param name="MakeNewEntriesPrivate">Whether an entry the plugin creates is made private (AniList only).</param>
 public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches, TimeSpan UndoWindow = default, DateTimeOffset? LiveSince = null, bool ResumePausedDropped = false, bool MakeNewEntriesPrivate = false)
 {
+    /// <summary>The AniDB anime IDs the user never wants synced.</summary>
+    public IReadOnlySet<int> Excluded { get; init; } = new HashSet<int>();
+
     /// <summary>The rule options for this account.</summary>
     public PlanOptions Options => new(SyncRewatches, ResumePausedDropped, MakeNewEntriesPrivate);
 
