@@ -230,7 +230,7 @@ internal static class ConnectPages
           function el(tag, text, cls) { var e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
           function fail(message) { var e = document.getElementById("error"); e.textContent = message; e.hidden = false; }
           function call(method, path) {
-            return fetch(base + path, { method: method, headers: { "apikey": key, "Accept": "application/json" }, credentials: "omit" }).then(function (r) {
+            return fetch(base + path, { method: method, headers: { "apikey": key, "Accept": "application/json" }, credentials: "same-origin" }).then(function (r) {
               if (r.status === 401 || r.status === 403) throw new Error("Shoko did not accept the sign-in. Open this page from Shoko's Web UI while signed in.");
               if (r.status === 204) return null;
               return r.json().then(function (body) { if (!r.ok) throw new Error(body && (body.Message || body.message) || ("HTTP " + r.status)); return body; });
@@ -248,7 +248,7 @@ internal static class ConnectPages
             c.checked = field === "Enabled" ? enabled : dryRun;
             c.addEventListener("change", function () {
               var body = { Enabled: field === "Enabled" ? c.checked : enabled, DryRun: field === "DryRun" ? c.checked : dryRun };
-              fetch(base + "/" + id + "/settings", { method: "PUT", headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "omit", body: JSON.stringify(body) })
+              fetch(base + "/" + id + "/settings", { method: "PUT", headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })
                 .then(function (r) { if (!r.ok) throw new Error("Saving failed: HTTP " + r.status); load(); }).catch(function (e) { fail(e.message); });
             });
             l.appendChild(c); l.appendChild(document.createTextNode(" " + label)); p.appendChild(l); return p;
