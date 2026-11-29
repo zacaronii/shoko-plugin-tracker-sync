@@ -77,6 +77,11 @@ public sealed class SyncService
     }
 
     /// <summary>
+    /// Plans the update for a target; <see cref="SyncRules.Plan(TrackerMedia, MappingTarget, SeriesSnapshot, PlanOptions)"/> unless a test swaps it.
+    /// </summary>
+    internal Func<TrackerMedia, MappingTarget, SeriesSnapshot, PlanOptions, EntryUpdate?> Planner { get; init; } = SyncRules.Plan;
+
+    /// <summary>
     /// The tracker this service syncs to.
     /// </summary>
     public ITrackerService Tracker => _client;
@@ -154,7 +159,11 @@ public sealed class SyncService
                 continue;
             }
 
-            var update = SyncRules.Plan(media, target, snapshot, account.Options);
+            var planned = Planner(media, target, snapshot, account.Options);
+            // Whatever the rules planned, nothing is lowered or overwritten.
+            var update = planned is null ? null : EntryGuard.Apply(media, planned);
+            if (planned is not null && update != planned)
+                _logger.LogDebug("{Tracker} {MediaID} for {User}: planned ({Planned}), sending ({Update}) after the never-lower check.", _client.Name, target.MediaID, username, planned, update?.ToString() ?? "nothing");
             if (update is null)
             {
                 _logger.LogDebug("{Tracker} {MediaID} is up to date for {User} ({Series}).", _client.Name, target.MediaID, username, snapshot.SeriesName);

@@ -21,6 +21,8 @@ internal sealed class FakeAnilist : HttpMessageHandler
         public int Progress { get; set; }
         public int Repeat { get; set; }
         public bool HasEntry => Status is not null;
+        public FuzzyDate StartedAt { get; set; } = FuzzyDate.None;
+        public FuzzyDate CompletedAt { get; set; } = FuzzyDate.None;
         /// <summary>AniList's Media.status: FINISHED, RELEASING, ...</summary>
         public string MediaStatus { get; set; } = "FINISHED";
         public int EntryID { get; set; }
@@ -74,7 +76,7 @@ internal sealed class FakeAnilist : HttpMessageHandler
             var gone = Media.Values.FirstOrDefault(m => m.HasEntry && m.EntryID == entryID);
             if (gone is null)
                 return Json("""{"data":{"DeleteMediaListEntry":null},"errors":[{"message":"Not Found.","status":404}]}""", HttpStatusCode.NotFound);
-            (gone.Status, gone.Progress, gone.Repeat, gone.EntryID) = (null, 0, 0, 0);
+            (gone.Status, gone.Progress, gone.Repeat, gone.EntryID, gone.StartedAt, gone.CompletedAt) = (null, 0, 0, 0, FuzzyDate.None, FuzzyDate.None);
             return Json("""{"data":{"DeleteMediaListEntry":{"deleted":true}}}""");
         }
 
@@ -92,6 +94,10 @@ internal sealed class FakeAnilist : HttpMessageHandler
                 anime.Progress = progress.GetValue<int>();
             if (variables["repeat"] is { } repeat)
                 anime.Repeat = repeat.GetValue<int>();
+            if (variables.ContainsKey("startedAt"))
+                anime.StartedAt = ReadDate(variables["startedAt"]);
+            if (variables.ContainsKey("completedAt"))
+                anime.CompletedAt = ReadDate(variables["completedAt"]);
             return Json("{\"data\":{\"SaveMediaListEntry\":{\"id\":1,\"status\":\"" + anime.Status + "\",\"progress\":" + anime.Progress + ",\"repeat\":" + anime.Repeat + "}}}");
         }
 
@@ -99,7 +105,7 @@ internal sealed class FakeAnilist : HttpMessageHandler
         if (!Media.TryGetValue(mediaID, out var media))
             return Json("""{"data":{"Media":null},"errors":[{"message":"Not Found.","status":404}]}""", HttpStatusCode.NotFound);
         var entry = media.HasEntry
-            ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{"year":null,"month":null,"day":null},"completedAt":{"year":null,"month":null,"day":null}}"""
+            ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{{{DateJson(media.StartedAt)}}},"completedAt":{{{DateJson(media.CompletedAt)}}}}"""
             : "null";
         var episodes = media.Episodes?.ToString() ?? "null";
         return Json("{\"data\":{\"Media\":{\"id\":" + mediaID + ",\"episodes\":" + episodes + ",\"status\":\"" + media.MediaStatus + "\",\"mediaListEntry\":" + entry + "}}}");
@@ -107,6 +113,12 @@ internal sealed class FakeAnilist : HttpMessageHandler
 
     public static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static FuzzyDate ReadDate(JsonNode? node)
+        => node is JsonObject o ? new FuzzyDate(o["year"]?.GetValue<int?>(), o["month"]?.GetValue<int?>(), o["day"]?.GetValue<int?>()) : FuzzyDate.None;
+
+    private static string DateJson(FuzzyDate d)
+        => $"{{\"year\":{d.Year?.ToString() ?? "null"},\"month\":{d.Month?.ToString() ?? "null"},\"day\":{d.Day?.ToString() ?? "null"}}}";
 }
 
 internal sealed class FakeMappings(Dictionary<int, IReadOnlyList<MappingTarget>> data) : IMappingSource

@@ -274,3 +274,74 @@ public static class SyncRules
     private static DateTime? Latest(IEnumerable<DateTime?> values)
         => values.Where(v => v.HasValue).Select(v => v!.Value).DefaultIfEmpty().Max() is var max && max != default ? max : null;
 }
+
+/// <summary>
+/// The one check every update passes before it is sent (or logged in a dry
+/// run), whatever rule made it: nothing is ever lowered or overwritten. The
+/// undo of a sent change is the only path around it.
+/// </summary>
+/// <remarks>
+/// <list type="bullet">
+/// <item>Progress never goes down, except to start a rewatch (COMPLETED to
+/// REPEATING starts over), and never past a known episode count.</item>
+/// <item>The rewatch count never goes down.</item>
+/// <item>Status only moves forward: planning to watching or completed;
+/// watching, paused or dropped to watching or completed (paused/dropped
+/// moves are the rules' to allow); completed to rewatching; rewatching to
+/// completed. Completed is never set while the anime is still airing.</item>
+/// <item>A date the entry already has is never replaced, and never cleared.</item>
+/// </list>
+/// </remarks>
+public static class EntryGuard
+{
+    /// <summary>
+    /// The update with every field that would lower or overwrite something
+    /// taken out; <c>null</c> when nothing is left to send.
+    /// </summary>
+    public static EntryUpdate? Apply(TrackerMedia media, EntryUpdate update)
+    {
+        var entry = media.Entry;
+        var total = media.Episodes is > 0 ? media.Episodes : null;
+
+        var status = update.Status;
+        if (status is ListStatus.Completed && media.Airing)
+            status = null;
+        if (status is { } to && !StatusMayMove(entry?.Status, entry is null, to))
+            status = null;
+
+        var progress = update.Progress;
+        if (progress is { } p)
+        {
+            if (total is { } t && p > t)
+                p = t;
+            var restart = entry?.Status is ListStatus.Completed && status is ListStatus.Repeating;
+            progress = p < 0 || entry is not null && p < entry.Progress && !restart ? null : p;
+            if (entry is not null && progress == entry.Progress && !restart)
+                progress = null;
+        }
+
+        var repeat = update.Repeat is { } r && (entry is null ? r >= 0 : r > entry.Repeat) ? update.Repeat : null;
+        var started = update.StartedAt is { IsEmpty: false } && (entry is null || entry.StartedAt.IsEmpty) ? update.StartedAt : null;
+        var completed = update.CompletedAt is { IsEmpty: false } && (entry is null || entry.CompletedAt.IsEmpty) ? update.CompletedAt : null;
+
+        // A new entry needs a status of its own; an existing one needs something to change.
+        if (status is null && progress is null && repeat is null && started is null && completed is null)
+            return null;
+        return update with { Status = status, Progress = progress, Repeat = repeat, StartedAt = started, CompletedAt = completed };
+    }
+
+    private static bool StatusMayMove(ListStatus? from, bool newEntry, ListStatus to)
+    {
+        if (newEntry)
+            return to is ListStatus.Current or ListStatus.Completed;
+        return (from, to) switch
+        {
+            (ListStatus.Planning, ListStatus.Current or ListStatus.Completed) => true,
+            (ListStatus.Current, ListStatus.Completed) => true,
+            (ListStatus.Paused or ListStatus.Dropped, ListStatus.Current or ListStatus.Completed) => true,
+            (ListStatus.Completed, ListStatus.Repeating) => true,
+            (ListStatus.Repeating, ListStatus.Completed) => true,
+            _ => false,
+        };
+    }
+}
