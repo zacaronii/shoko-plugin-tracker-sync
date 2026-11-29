@@ -448,6 +448,38 @@ public class SafetyTests
     }
 
     [Fact]
+    public async Task Undo_Sticks_UntilShokosWatchedStateChanges()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Watch(w, 12);
+        await Process(w);
+
+        // Unwatching 1 undoes both changes: the entry the plugin added is deleted; 2 stays watched in Shoko.
+        Unwatch(w, 11);
+        await Process(w);
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Null(w.Mal.Media[5100].Status);
+        var sends = Sends(w);
+
+        // A player reports episode 2 again: nothing changed in Shoko, so nothing is sent again.
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        w.Queue.OnEpisodeUserDataSaved(null, w.Shoko.Saved(12, EpisodeUserDataSaveReason.PlaybackCount));
+        await Process(w);
+        Assert.Equal(sends, Sends(w));
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("the plugin undid its change")));
+
+        // Watching 1 again is a change: it is sent.
+        Watch(w, 11);
+        await Process(w);
+        Assert.Equal(("CURRENT", 2), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(2, w.Mal.Media[5100].Watched);
+    }
+
+    [Fact]
     public async Task ChangedOnTheTrackerSince_IsLeftAlone()
     {
         var w = Setup(_ => { });

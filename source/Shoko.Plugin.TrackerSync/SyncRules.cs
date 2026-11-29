@@ -33,6 +33,12 @@ public sealed record SeriesSnapshot(
     /// <see cref="TriggerIsRepeat"/>.
     /// </summary>
     public IReadOnlySet<int> Rewatched { get; init; } = TriggerIsRepeat ? new HashSet<int> { TriggerEpisodeNumber } : new HashSet<int>();
+
+    /// <summary>
+    /// Shoko's watched state of the series in this scope, as text: changes
+    /// whenever an episode is watched or unwatched.
+    /// </summary>
+    public string WatchedState => $"{(Scope is EpisodeScope.Special ? "S" : "R")}:{string.Join(",", Watched.Keys.Order())}";
 }
 
 /// <summary>

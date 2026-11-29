@@ -120,7 +120,8 @@ public sealed class SyncService
     /// <param name="snapshot">What the user has watched of the series.</param>
     /// <param name="cancellationToken">Stops the sync.</param>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
-    public async Task<IReadOnlyList<SyncResult>> SyncDetailedAsync(TrackerAccount? account, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
+    /// <param name="undone">Says, for a tracker anime ID, the progress of a change to it the plugin undid while Shoko's watched state has not changed since; such an entry is left alone.</param>
+    public async Task<IReadOnlyList<SyncResult>> SyncDetailedAsync(TrackerAccount? account, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken, Func<int, int?>? undone = null)
     {
         if (account is null || string.IsNullOrWhiteSpace(account.Token))
             return [new(SyncOutcome.Inactive)];
@@ -151,6 +152,14 @@ public sealed class SyncService
         var results = new List<SyncResult>();
         foreach (var target in targets)
         {
+            // An undone change is not sent again until Shoko's watched state changes.
+            if (undone?.Invoke(target.MediaID) is { } undoneProgress)
+            {
+                _logger.LogInformation("Skipped {Tracker} {MediaID} for {User}: the plugin undid its change (progress {Progress}) for {Series}, and nothing has been watched or unwatched there since.", _client.Name, target.MediaID, username, undoneProgress, snapshot.SeriesName);
+                results.Add(new(SyncOutcome.UpToDate));
+                continue;
+            }
+
             var media = await _client.GetMediaAsync(token, target.MediaID, cancellationToken).ConfigureAwait(false);
             if (media is null)
             {
