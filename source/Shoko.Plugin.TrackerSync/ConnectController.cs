@@ -16,8 +16,8 @@ using Shoko.Abstractions.User.Services;
 namespace Shoko.Plugin.TrackerSync;
 
 /// <summary>
-/// The Connect API, for the signed-in Shoko user (Shoko's API key, as a
-/// header or query parameter). Never returns a token.
+/// The Connect API, for the signed-in Shoko user (Shoko's API key header).
+/// Never returns a token.
 /// </summary>
 [ApiController]
 [Authorize]
@@ -614,7 +614,7 @@ internal static class ConnectPages
               }).catch(function (e) { fail(e.message); });
           });
           function load() { call("GET", "").then(render).catch(function (e) { document.getElementById("who").textContent = ""; fail(e.message); }); }
-          if (!key) { document.getElementById("who").textContent = ""; fail("Open this page from Shoko's Web UI while signed in (or add ?apikey=YOUR_KEY to the address)."); return; }
+          if (!key) { document.getElementById("who").textContent = ""; fail("Open this page from Shoko's Web UI while signed in, in the same browser."); return; }
           window.addEventListener("focus", load);
           load();
           loadClients();

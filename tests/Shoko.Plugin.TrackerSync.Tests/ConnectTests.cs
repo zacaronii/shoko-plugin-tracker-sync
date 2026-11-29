@@ -394,6 +394,10 @@ public class ConnectTests
     }
 
     [Fact]
+    public void ConnectPage_NeverTellsUsersToPutTheApiKeyInTheAddress()
+        => Assert.DoesNotContain("?apikey=", ConnectPages.ConnectHtml, StringComparison.OrdinalIgnoreCase);
+
+    [Fact]
     public void CallbackPage_ShowsTheAccountName_Escaped()
     {
         var page = ConnectPages.Result(new ConnectResult(true, "AniList", "Connected as <b>x</b>.", "<b>x</b>"));
