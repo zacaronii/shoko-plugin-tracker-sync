@@ -112,6 +112,21 @@ public class StatusTests
         => Assert.Null(SyncRules.Plan(Media(24, ListStatus.Current, 10), Whole, Make.Snapshot(1, [1, 2, 3, 4, 5], 5), false));
 
     [Fact]
+    public void MidSeriesStart_ContinuesFromTheTrackersProgress()
+    {
+        // At 5 on the tracker, only episode 6 watched in Shoko.
+        var update = SyncRules.Plan(Media(24, ListStatus.Current, 5), Whole, Make.Snapshot(1, [6], 6), false);
+        Assert.Equal(6, update!.Progress);
+
+        var two = SyncRules.Plan(Media(24, ListStatus.Current, 5), Whole, Make.Snapshot(1, [6, 7], 7), false);
+        Assert.Equal(7, two!.Progress);
+    }
+
+    [Fact]
+    public void MidSeriesStart_AGapAfterTheTrackersProgress_SendsNothing()
+        => Assert.Null(SyncRules.Plan(Media(24, ListStatus.Current, 5), Whole, Make.Snapshot(1, [7], 7), false));
+
+    [Fact]
     public void SameProgress_SendsNothing()
         => Assert.Null(SyncRules.Plan(Media(24, ListStatus.Current, 5), Whole, Make.Snapshot(1, [1, 2, 3, 4, 5], 5), false));
 

@@ -89,7 +89,25 @@ public static class SyncRules
     /// target's first episode; 0 when its first episode is not watched.
     /// </summary>
     public static int ComputeProgress(MappingTarget target, IEnumerable<int> watchedEpisodeNumbers)
+        => ComputeProgress(target, watchedEpisodeNumbers, 0);
+
+    /// <summary>
+    /// The progress for a target, where the tracker already counts
+    /// <paramref name="trackerProgress"/> episodes: the source episodes those
+    /// cover count as watched, so a run can go on from the tracker's
+    /// progress (a user at 5 on the tracker who watches 6 in Shoko gets 6)
+    /// even when Shoko does not have the earlier episodes as watched.
+    /// </summary>
+    public static int ComputeProgress(MappingTarget target, IEnumerable<int> watchedEpisodeNumbers, int trackerProgress)
     {
+        if (trackerProgress > 0)
+        {
+            var counted = new HashSet<int>(watchedEpisodeNumbers);
+            for (var number = target.SourceStart; target.ProgressAt(number) is { } at && at <= trackerProgress; number++)
+                counted.Add(number);
+            watchedEpisodeNumbers = counted;
+        }
+
         var watched = watchedEpisodeNumbers as ISet<int> ?? watchedEpisodeNumbers.ToHashSet();
         var run = 0;
         while (target.Contains(target.SourceStart + run) && watched.Contains(target.SourceStart + run))
@@ -108,7 +126,7 @@ public static class SyncRules
     public static EntryUpdate? Plan(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, bool syncRewatches)
     {
         var inTarget = snapshot.Watched.Where(w => target.Contains(w.Key)).ToList();
-        var progress = ComputeProgress(target, snapshot.Watched.Keys);
+        var progress = ComputeProgress(target, snapshot.Watched.Keys, media.Entry is { Status: not (ListStatus.Completed or ListStatus.Repeating) } counted ? counted.Progress : 0);
         var triggerEpisode = target.ProgressAt(snapshot.TriggerEpisodeNumber) ?? 0;
         var firstWatched = Earliest(inTarget.Select(w => w.Value));
         var lastWatched = Latest(inTarget.Select(w => w.Value));
