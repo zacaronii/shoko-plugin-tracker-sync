@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Shoko.Plugin.AnilistSync;
+
+/// <summary>
+/// A list status, in AniList's terms; another tracker maps its own onto these.
+/// </summary>
+public enum ListStatus
+{
+    /// <summary>Watching.</summary>
+    Current,
+    /// <summary>Plan to watch.</summary>
+    Planning,
+    /// <summary>Finished.</summary>
+    Completed,
+    /// <summary>Dropped.</summary>
+    Dropped,
+    /// <summary>On hold.</summary>
+    Paused,
+    /// <summary>Rewatching.</summary>
+    Repeating,
+}
+
+/// <summary>
+/// A date on a list entry; any part may be missing.
+/// </summary>
+public sealed record FuzzyDate(int? Year, int? Month, int? Day)
+{
+    /// <summary>A date with no parts.</summary>
+    public static FuzzyDate None { get; } = new(null, null, null);
+
+    /// <summary>Whether no part is set.</summary>
+    public bool IsEmpty => Year is null && Month is null && Day is null;
+
+    /// <summary>A full date.</summary>
+    public static FuzzyDate From(DateTime date) => new(date.Year, date.Month, date.Day);
+
+    /// <inheritdoc/>
+    public override string ToString() => IsEmpty ? "none" : $"{Year?.ToString("D4") ?? "????"}-{Month?.ToString("D2") ?? "??"}-{Day?.ToString("D2") ?? "??"}";
+}
+
+/// <summary>
+/// The token owner's list entry for an anime on a tracker.
+/// </summary>
+public sealed record TrackerEntry(ListStatus? Status, int Progress, int Repeat, FuzzyDate StartedAt, FuzzyDate CompletedAt);
+
+/// <summary>
+/// An anime on a tracker, with its episode count and the token owner's entry, if any.
+/// </summary>
+public sealed record TrackerMedia(int ID, int? Episodes, TrackerEntry? Entry);
+
+/// <summary>
+/// The fields to set on a list entry; <c>null</c> fields are left alone. There
+/// is no score field on purpose.
+/// </summary>
+public sealed record EntryUpdate(int MediaID, ListStatus? Status = null, int? Progress = null, int? Repeat = null, FuzzyDate? StartedAt = null, FuzzyDate? CompletedAt = null)
+{
+    /// <inheritdoc/>
+    public override string ToString()
+    {
+        var parts = new List<string> { $"mediaId={MediaID}" };
+        if (Status is { } status)
+            parts.Add($"status={status.ToString().ToUpperInvariant()}");
+        if (Progress is { } progress)
+            parts.Add($"progress={progress}");
+        if (Repeat is { } repeat)
+            parts.Add($"repeat={repeat}");
+        if (StartedAt is { } started)
+            parts.Add($"startedAt={started}");
+        if (CompletedAt is { } completed)
+            parts.Add($"completedAt={completed}");
+        return string.Join(", ", parts);
+    }
+}
+
+/// <summary>
+/// The one seam to a list tracker: find an anime by the tracker's ID with the
+/// user's entry, and write progress and status. AniList is the only one so
+/// far (<see cref="AnilistClient"/>); the watch rules and the queue know
+/// nothing else about the tracker.
+/// </summary>
+public interface ITrackerService
+{
+    /// <summary>
+    /// The tracker's name, for the log.
+    /// </summary>
+    string Name { get; }
+
+    /// <summary>
+    /// Reads an anime and the token owner's entry for it.
+    /// </summary>
+    /// <returns>The anime, or <c>null</c> when AniList has no anime with that ID.</returns>
+    /// <exception cref="TrackerException">The request failed.</exception>
+    Task<TrackerMedia?> GetMediaAsync(string token, int mediaID, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Creates or updates the token owner's entry for an anime.
+    /// </summary>
+    /// <exception cref="TrackerException">The request failed.</exception>
+    Task SaveEntryAsync(string token, EntryUpdate update, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// A tracker request failed.
+/// </summary>
+/// <param name="message">What failed.</param>
+/// <param name="isTransient">Whether trying again later may work.</param>
+public class TrackerException(string message, bool isTransient) : Exception(message)
+{
+    /// <summary>Whether trying again later may work.</summary>
+    public bool IsTransient { get; } = isTransient;
+}

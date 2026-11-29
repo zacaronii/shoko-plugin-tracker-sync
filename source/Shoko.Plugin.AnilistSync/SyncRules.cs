@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Shoko.Plugin.AnilistSync;
+
+/// <summary>
+/// What one Shoko user has watched of one series, taken when a sync runs.
+/// </summary>
+/// <param name="SeriesName">The series' name, for the log.</param>
+/// <param name="AnidbAnimeID">The series' AniDB anime ID.</param>
+/// <param name="LinkedMediaIDs">The tracker IDs Shoko links the series to (AniList links), best first; empty when there are none.</param>
+/// <param name="Watched">The watched regular (AniDB type Episode) episode numbers and when each was last played.</param>
+/// <param name="TriggerEpisodeNumber">The regular episode whose watch started the sync.</param>
+/// <param name="TriggerIsRepeat">Whether that episode had been watched before (played more than once).</param>
+public sealed record SeriesSnapshot(
+    string SeriesName,
+    int AnidbAnimeID,
+    IReadOnlyList<int> LinkedMediaIDs,
+    IReadOnlyDictionary<int, DateTime?> Watched,
+    int TriggerEpisodeNumber,
+    bool TriggerIsRepeat
+);
+
+/// <summary>
+/// The rules that turn what was watched in Shoko into a tracker update (AniList terms).
+/// </summary>
+/// <remarks>
+/// <list type="bullet">
+/// <item>Progress is the run of watched regular episodes from the first one
+/// without a gap: watching 1, 2 and 4 is progress 2. Specials never count.</item>
+/// <item>Progress is never lowered and scores are never sent.</item>
+/// <item>No entry or PLANNING becomes CURRENT on the first watch; PAUSED or
+/// DROPPED becomes CURRENT when progress goes up; reaching the last episode
+/// (AniList's episode count) is COMPLETED.</item>
+/// <item>A COMPLETED entry is left alone, unless rewatches are synced:
+/// watching episode 1 again sets REPEATING, and finishing sets COMPLETED with
+/// the rewatch count raised by one.</item>
+/// <item>A start date is filled in only when the entry has none; the same for
+/// the completion date.</item>
+/// </list>
+/// </remarks>
+public static class SyncRules
+{
+    /// <summary>
+    /// The AniList targets for a series: Shoko's own AniList links first
+    /// (refined by the mapping file's episode ranges when it has them), else
+    /// the mapping file's targets.
+    /// </summary>
+    /// <param name="linkedMediaIDs">Shoko's AniList links for the series.</param>
+    /// <param name="mapped">The mapping file's targets for the series' AniDB anime.</param>
+    /// <param name="useShokoLinks">Whether Shoko's links are used.</param>
+    public static IReadOnlyList<MappingTarget> ResolveTargets(IReadOnlyList<int> linkedMediaIDs, IReadOnlyList<MappingTarget> mapped, bool useShokoLinks)
+    {
+        if (useShokoLinks && linkedMediaIDs.Count > 0)
+        {
+            var result = new List<MappingTarget>();
+            foreach (var id in linkedMediaIDs.Distinct())
+            {
+                var ranges = mapped.Where(t => t.MediaID == id).ToList();
+                if (ranges.Count > 0)
+                    result.AddRange(ranges);
+                else if (linkedMediaIDs.Distinct().Count() is 1)
+                    result.Add(MappingTarget.Identity(id));
+            }
+
+            if (result.Count > 0)
+                return result;
+        }
+
+        return mapped;
+    }
+
+    /// <summary>
+    /// The AniList progress for a target: the AniList episode number of the
+    /// last episode in the gap-free run of watched episodes that starts at the
+    /// target's first episode; 0 when its first episode is not watched.
+    /// </summary>
+    public static int ComputeProgress(MappingTarget target, IEnumerable<int> watchedEpisodeNumbers)
+    {
+        var watched = watchedEpisodeNumbers as ISet<int> ?? watchedEpisodeNumbers.ToHashSet();
+        var run = 0;
+        while (target.Contains(target.SourceStart + run) && watched.Contains(target.SourceStart + run))
+            run++;
+        return run is 0 ? 0 : target.TargetStart + run - 1;
+    }
+
+    /// <summary>
+    /// The update to send for one target, or <c>null</c> when AniList is
+    /// already up to date or should be left alone.
+    /// </summary>
+    /// <param name="media">The AniList anime and the user's entry.</param>
+    /// <param name="target">The target the watch falls in.</param>
+    /// <param name="snapshot">What was watched.</param>
+    /// <param name="syncRewatches">Whether rewatches are synced.</param>
+    public static EntryUpdate? Plan(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, bool syncRewatches)
+    {
+        var inTarget = snapshot.Watched.Where(w => target.Contains(w.Key)).ToList();
+        var progress = ComputeProgress(target, snapshot.Watched.Keys);
+        var triggerEpisode = target.TargetStart + (snapshot.TriggerEpisodeNumber - target.SourceStart);
+        var firstWatched = Earliest(inTarget.Select(w => w.Value));
+        var lastWatched = Latest(inTarget.Select(w => w.Value));
+        var total = media.Episodes is > 0 ? media.Episodes : null;
+        bool Completes(int value) => total is { } t && value >= t;
+
+        var entry = media.Entry;
+        if (entry is null)
+        {
+            if (inTarget.Count is 0)
+                return null;
+            var status = Completes(progress) ? ListStatus.Completed : ListStatus.Current;
+            return new EntryUpdate(
+                media.ID,
+                Status: status,
+                Progress: progress > 0 ? progress : null,
+                StartedAt: Date(firstWatched),
+                CompletedAt: status is ListStatus.Completed ? Date(lastWatched) : null
+            );
+        }
+
+        switch (entry.Status)
+        {
+            case ListStatus.Completed:
+                if (!syncRewatches || !snapshot.TriggerIsRepeat || triggerEpisode != 1)
+                    return null;
+                // A one-episode anime is finished again as soon as it starts.
+                if (Completes(1))
+                    return new EntryUpdate(media.ID, Repeat: entry.Repeat + 1);
+                return new EntryUpdate(media.ID, Status: ListStatus.Repeating, Progress: 1);
+
+            case ListStatus.Repeating:
+                if (!syncRewatches || triggerEpisode <= entry.Progress)
+                    return null;
+                if (Completes(triggerEpisode))
+                    return new EntryUpdate(media.ID, Status: ListStatus.Completed, Progress: total, Repeat: entry.Repeat + 1);
+                return new EntryUpdate(media.ID, Progress: triggerEpisode);
+
+            default:
+            {
+                var raised = progress > entry.Progress;
+                ListStatus? status = null;
+                if (Completes(progress))
+                    status = ListStatus.Completed;
+                else if (entry.Status is null or ListStatus.Planning && inTarget.Count > 0)
+                    status = ListStatus.Current;
+                else if (entry.Status is ListStatus.Paused or ListStatus.Dropped && raised)
+                    status = ListStatus.Current;
+
+                if (status == entry.Status)
+                    status = null;
+                if (status is null && !raised)
+                    return null;
+
+                var newStatus = status ?? entry.Status;
+                return new EntryUpdate(
+                    media.ID,
+                    Status: status,
+                    Progress: raised ? progress : null,
+                    StartedAt: newStatus is ListStatus.Current or ListStatus.Completed && entry.StartedAt.IsEmpty ? Date(firstWatched) : null,
+                    CompletedAt: newStatus is ListStatus.Completed && entry.CompletedAt.IsEmpty ? Date(lastWatched) : null
+                );
+            }
+        }
+    }
+
+    private static FuzzyDate? Date(DateTime? value) => value is { } date ? FuzzyDate.From(date) : null;
+
+    private static DateTime? Earliest(IEnumerable<DateTime?> values)
+        => values.Where(v => v.HasValue).Select(v => v!.Value).DefaultIfEmpty().Min() is var min && min != default ? min : null;
+
+    private static DateTime? Latest(IEnumerable<DateTime?> values)
+        => values.Where(v => v.HasValue).Select(v => v!.Value).DefaultIfEmpty().Max() is var max && max != default ? max : null;
+}

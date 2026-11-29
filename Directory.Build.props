@@ -1,0 +1,7 @@
+<Project>
+    <PropertyGroup>
+        <Version>0.1.0</Version>
+        <!-- The one place the Shoko.Abstractions version is spelled, so the plugin and its tests build against the same contract. -->
+        <ShokoAbstractionsVersion>6.0.0</ShokoAbstractionsVersion>
+    </PropertyGroup>
+</Project>

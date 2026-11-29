@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-only
+namespace Shoko.Plugin.AnilistSync.Tests;
+
+public class ProgressTests
+{
+    private static readonly MappingTarget Whole = MappingTarget.Identity(500);
+
+    [Fact]
+    public void InOrder_IsTheLastWatched()
+        => Assert.Equal(3, SyncRules.ComputeProgress(Whole, [1, 2, 3]));
+
+    [Fact]
+    public void Gap_StopsTheRun()
+        => Assert.Equal(2, SyncRules.ComputeProgress(Whole, [1, 2, 4, 5]));
+
+    [Fact]
+    public void FirstEpisodeUnwatched_IsZero()
+        => Assert.Equal(0, SyncRules.ComputeProgress(Whole, [2, 3]));
+
+    [Fact]
+    public void Nothing_IsZero()
+        => Assert.Equal(0, SyncRules.ComputeProgress(Whole, []));
+
+    [Fact]
+    public void Offset_MapsToTheAnilistNumber()
+        // AniDB 1-40 are AniList 2-41.
+        => Assert.Equal(4, SyncRules.ComputeProgress(new MappingTarget(500, 1, 40, 2), [1, 2, 3]));
+
+    [Fact]
+    public void SecondCour_CountsFromItsOwnStart()
+    {
+        // AniDB 13- are the second AniList entry's 1-.
+        var second = new MappingTarget(600, 13, null, 1);
+        Assert.Equal(2, SyncRules.ComputeProgress(second, Enumerable.Range(1, 14)));
+    }
+
+    [Fact]
+    public void FirstCour_StopsAtItsEnd()
+        => Assert.Equal(12, SyncRules.ComputeProgress(new MappingTarget(500, 1, 12, 1), Enumerable.Range(1, 20)));
+}
+
+public class StatusTests
+{
+    private static readonly MappingTarget Whole = MappingTarget.Identity(500);
+
+    private static TrackerMedia Media(int? episodes, ListStatus? status = null, int progress = 0, int repeat = 0, bool entry = true)
+        => new(500, episodes, entry ? new TrackerEntry(status, progress, repeat, FuzzyDate.None, FuzzyDate.None) : null);
+
+    [Fact]
+    public void NoEntry_FirstWatch_IsCurrent()
+    {
+        var update = SyncRules.Plan(Media(12, entry: false), Whole, Make.Snapshot(1, [1], 1), false);
+        Assert.NotNull(update);
+        Assert.Equal(ListStatus.Current, update.Status);
+        Assert.Equal(1, update.Progress);
+        Assert.NotNull(update.StartedAt);
+        Assert.Null(update.CompletedAt);
+    }
+
+    [Fact]
+    public void NoEntry_WatchedOutOfOrder_IsCurrentWithoutProgress()
+    {
+        var update = SyncRules.Plan(Media(12, entry: false), Whole, Make.Snapshot(1, [3], 3), false);
+        Assert.NotNull(update);
+        Assert.Equal(ListStatus.Current, update.Status);
+        Assert.Null(update.Progress);
+    }
+
+    [Fact]
+    public void Planning_FirstWatch_IsCurrent()
+    {
+        var update = SyncRules.Plan(Media(12, ListStatus.Planning), Whole, Make.Snapshot(1, [1], 1), false);
+        Assert.Equal(ListStatus.Current, update!.Status);
+        Assert.Equal(1, update.Progress);
+    }
+
+    [Fact]
+    public void Current_Progress_StaysCurrent()
+    {
+        var update = SyncRules.Plan(Media(12, ListStatus.Current, 3), Whole, Make.Snapshot(1, [1, 2, 3, 4], 4), false);
+        Assert.Null(update!.Status);
+        Assert.Equal(4, update.Progress);
+    }
+
+    [Fact]
+    public void LastEpisode_IsCompleted()
+    {
+        var update = SyncRules.Plan(Media(12, ListStatus.Current, 11), Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 12), false);
+        Assert.Equal(ListStatus.Completed, update!.Status);
+        Assert.Equal(12, update.Progress);
+        Assert.NotNull(update.CompletedAt);
+    }
+
+    [Fact]
+    public void NoEntry_WholeSeriesAtOnce_IsCompleted()
+    {
+        var update = SyncRules.Plan(Media(3, entry: false), Whole, Make.Snapshot(1, [1, 2, 3], 3), false);
+        Assert.Equal(ListStatus.Completed, update!.Status);
+        Assert.Equal(3, update.Progress);
+    }
+
+    [Fact]
+    public void UnknownEpisodeCount_NeverCompletes()
+    {
+        var update = SyncRules.Plan(Media(null, ListStatus.Current, 99), Whole, Make.Snapshot(1, Enumerable.Range(1, 100), 100), false);
+        Assert.Null(update!.Status);
+        Assert.Equal(100, update.Progress);
+    }
+
+    [Fact]
+    public void NeverLowersProgress()
+        => Assert.Null(SyncRules.Plan(Media(24, ListStatus.Current, 10), Whole, Make.Snapshot(1, [1, 2, 3, 4, 5], 5), false));
+
+    [Fact]
+    public void SameProgress_SendsNothing()
+        => Assert.Null(SyncRules.Plan(Media(24, ListStatus.Current, 5), Whole, Make.Snapshot(1, [1, 2, 3, 4, 5], 5), false));
+
+    [Fact]
+    public void Paused_ProgressUp_IsCurrent()
+    {
+        var update = SyncRules.Plan(Media(24, ListStatus.Paused, 2), Whole, Make.Snapshot(1, [1, 2, 3], 3), false);
+        Assert.Equal(ListStatus.Current, update!.Status);
+        Assert.Equal(3, update.Progress);
+    }
+
+    [Fact]
+    public void Dropped_NoProgressUp_IsLeftAlone()
+        => Assert.Null(SyncRules.Plan(Media(24, ListStatus.Dropped, 5), Whole, Make.Snapshot(1, [1, 2], 2), false));
+
+    [Fact]
+    public void Completed_IsLeftAlone()
+        => Assert.Null(SyncRules.Plan(Media(12, ListStatus.Completed, 12), Whole, Make.Snapshot(1, [1], 1, repeat: true), false));
+
+    [Fact]
+    public void Rewatch_Episode1Again_IsRepeating()
+    {
+        var update = SyncRules.Plan(Media(12, ListStatus.Completed, 12, repeat: 0), Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 1, repeat: true), true);
+        Assert.Equal(ListStatus.Repeating, update!.Status);
+        Assert.Equal(1, update.Progress);
+    }
+
+    [Fact]
+    public void Rewatch_FirstTimeWatchOfEpisode1_DoesNotRepeat()
+        => Assert.Null(SyncRules.Plan(Media(12, ListStatus.Completed, 12), Whole, Make.Snapshot(1, [1], 1, repeat: false), true));
+
+    [Fact]
+    public void Rewatch_Finish_IsCompletedWithRepeatRaised()
+    {
+        var update = SyncRules.Plan(Media(12, ListStatus.Repeating, 11, repeat: 1), Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 12, repeat: true), true);
+        Assert.Equal(ListStatus.Completed, update!.Status);
+        Assert.Equal(12, update.Progress);
+        Assert.Equal(2, update.Repeat);
+    }
+
+    [Fact]
+    public void Rewatch_Off_LeavesRepeatingAlone()
+        => Assert.Null(SyncRules.Plan(Media(12, ListStatus.Repeating, 3), Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 4, repeat: true), false));
+}
+
+public class TargetTests
+{
+    [Fact]
+    public void ShokoLink_WithoutMappingRanges_IsIdentity()
+    {
+        var targets = SyncRules.ResolveTargets([500], [], useShokoLinks: true);
+        Assert.Equal([MappingTarget.Identity(500)], targets);
+    }
+
+    [Fact]
+    public void ShokoLink_UsesTheMappingRangesForTheSameID()
+    {
+        var mapped = new[] { new MappingTarget(500, 1, 40, 2) };
+        Assert.Equal(mapped, SyncRules.ResolveTargets([500], mapped, useShokoLinks: true));
+    }
+
+    [Fact]
+    public void ShokoLink_WinsOverADifferentMapping()
+    {
+        var mapped = new[] { MappingTarget.Identity(999) };
+        Assert.Equal([MappingTarget.Identity(500)], SyncRules.ResolveTargets([500], mapped, useShokoLinks: true));
+    }
+
+    [Fact]
+    public void ShokoLinksOff_UsesTheMapping()
+    {
+        var mapped = new[] { MappingTarget.Identity(999) };
+        Assert.Equal(mapped, SyncRules.ResolveTargets([500], mapped, useShokoLinks: false));
+    }
+
+    [Fact]
+    public void NoLinks_UsesTheMapping()
+    {
+        var mapped = new[] { new MappingTarget(1, 1, 12, 1), new MappingTarget(2, 13, null, 1) };
+        Assert.Equal(mapped, SyncRules.ResolveTargets([], mapped, useShokoLinks: true));
+    }
+}

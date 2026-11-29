@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Net;
+
+namespace Shoko.Plugin.AnilistSync.Tests;
+
+public class SyncServiceTests
+{
+    private static FakeMappings Mappings() => new(new()
+    {
+        [10] = [MappingTarget.Identity(100)],
+        [30] = [new MappingTarget(300, 1, 12, 1), new MappingTarget(301, 13, null, 1)],
+        [90] = [MappingTarget.Identity(999)],
+    });
+
+    [Fact]
+    public async Task Sends_ProgressAndStatus()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12, Status = "PLANNING" };
+
+        var outcome = await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(10, [1, 2], 2), TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.Sent], outcome);
+        Assert.Equal("CURRENT", fake.Media[100].Status);
+        Assert.Equal(2, fake.Media[100].Progress);
+    }
+
+    [Fact]
+    public async Task Mutation_NeverCarriesAScore()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 2 };
+
+        await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(10, [1, 2], 2), TestContext.Current.CancellationToken);
+
+        var mutation = Assert.Single(fake.Mutations);
+        Assert.DoesNotContain("score", mutation.ToJsonString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("COMPLETED", fake.Media[100].Status);
+    }
+
+    [Fact]
+    public async Task DryRun_ReadsButSendsNothing()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12, Status = "CURRENT", Progress = 1 };
+        var logger = new ListLogger();
+
+        var outcome = await Make.Sync(client, Mappings(), logger: logger).SyncAsync(Make.Settings(dryRun: true), "user", Make.Snapshot(10, [1, 2, 3], 3), TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.DryRun], outcome);
+        Assert.Empty(fake.Mutations);
+        Assert.Equal(1, fake.Media[100].Progress);
+        Assert.Contains(logger.Lines, l => l.Contains("Dry run") && l.Contains("progress=3"));
+        Assert.DoesNotContain(logger.Lines, l => l.Contains(FakeAnilist.Token));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("  ", true)]
+    [InlineData(FakeAnilist.Token, false)]
+    public async Task MissingTokenOrDisabled_IsANoOp(string? token, bool enabled)
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12 };
+        var mappings = Mappings();
+
+        var outcome = await Make.Sync(client, mappings).SyncAsync(Make.Settings(token: token, enabled: enabled), "user", Make.Snapshot(10, [1], 1), TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.Inactive], outcome);
+        Assert.Empty(fake.Requests);
+        Assert.Equal(0, mappings.Calls);
+    }
+
+    [Fact]
+    public async Task NoSettings_IsANoOp()
+    {
+        var (client, fake) = Make.Client();
+        Assert.Equal([SyncOutcome.Inactive], await Make.Sync(client, Mappings()).SyncAsync(null, "user", Make.Snapshot(10, [1], 1), TestContext.Current.CancellationToken));
+        Assert.Empty(fake.Requests);
+    }
+
+    [Fact]
+    public async Task NeverDecreases()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12, Status = "CURRENT", Progress = 8 };
+
+        var outcome = await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(10, [1, 2, 3], 3), TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.UpToDate], outcome);
+        Assert.Empty(fake.Mutations);
+        Assert.Equal(8, fake.Media[100].Progress);
+    }
+
+    [Fact]
+    public async Task UnmappedSeries_SendsNothing()
+    {
+        var (client, fake) = Make.Client();
+        Assert.Equal([SyncOutcome.NoTarget], await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(77, [1], 1), TestContext.Current.CancellationToken));
+        Assert.Empty(fake.Requests);
+    }
+
+    [Fact]
+    public async Task SplitSeries_OnlyTheEntryTheEpisodeFallsInIsUpdated()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[300] = new() { Episodes = 12, Status = "COMPLETED", Progress = 12 };
+        fake.Media[301] = new() { Episodes = 12 };
+
+        await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(30, Enumerable.Range(1, 15), 15), TestContext.Current.CancellationToken);
+
+        var mutation = Assert.Single(fake.Mutations);
+        Assert.Equal(301, mutation["variables"]!["mediaId"]!.GetValue<int>());
+        Assert.Equal(3, fake.Media[301].Progress);
+    }
+
+    [Fact]
+    public async Task ShokoLink_IsUsedBeforeTheMapping()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[555] = new() { Episodes = 12 };
+
+        await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(90, [1], 1, links: [555]), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, fake.Media[555].Progress);
+        Assert.DoesNotContain(fake.Requests, r => r["variables"]!["id"]?.GetValue<int>() == 999);
+    }
+
+    [Fact]
+    public async Task MappedIDMissingOnAnilist()
+    {
+        var (client, _) = Make.Client();
+        Assert.Equal([SyncOutcome.NotOnTracker], await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(10, [1], 1), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task RefusedToken_IsNotTransient()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12 };
+
+        var ex = await Assert.ThrowsAsync<TrackerException>(() => Make.Sync(client, Mappings()).SyncAsync(Make.Settings(token: "wrong"), "user", Make.Snapshot(10, [1], 1), TestContext.Current.CancellationToken));
+        Assert.False(ex.IsTransient);
+        Assert.Single(fake.Requests);
+    }
+}
+
+public class ClientTests
+{
+    [Fact]
+    public async Task TooManyRequests_WaitsAndTriesAgain()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12 };
+        fake.Interjections.Enqueue(() =>
+        {
+            var response = FakeAnilist.Json("""{"errors":[{"message":"Too Many Requests.","status":429}]}""", HttpStatusCode.TooManyRequests);
+            response.Headers.Add("Retry-After", "2");
+            return response;
+        });
+
+        var media = await client.GetMediaAsync(FakeAnilist.Token, 100, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(media);
+        Assert.Equal(2, fake.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ServerErrors_GiveUpAsTransient()
+    {
+        var (client, fake) = Make.Client();
+        for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+            fake.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+
+        var ex = await Assert.ThrowsAsync<TrackerException>(() => client.GetMediaAsync(FakeAnilist.Token, 100, TestContext.Current.CancellationToken));
+        Assert.True(ex.IsTransient);
+        Assert.Equal(AnilistClient.MaxAttempts, fake.Requests.Count);
+    }
+
+    [Fact]
+    public void Mutation_HasOnlyTheFieldsBeingSet()
+    {
+        var (query, variables) = AnilistClient.BuildSaveMutation(new EntryUpdate(7, Progress: 3));
+        Assert.Contains("progress: $progress", query);
+        Assert.DoesNotContain("status", query.Replace("id status progress repeat", ""));
+        Assert.DoesNotContain("score", query, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, variables.Count);
+    }
+
+    [Fact]
+    public async Task Gate_SpacesRequests()
+    {
+        var waits = new List<TimeSpan>();
+        var gate = new RequestGate(() => 30, TimeProvider.System, (wait, _) => { waits.Add(wait); return Task.CompletedTask; });
+        await gate.WaitAsync(TestContext.Current.CancellationToken);
+        await gate.WaitAsync(TestContext.Current.CancellationToken);
+        var wait = Assert.Single(waits);
+        Assert.InRange(wait.TotalSeconds, 1.5, 2.0);
+    }
+}

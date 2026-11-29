@@ -1,0 +1,11 @@
+bin/
+obj/
+out/
+TestResults/
+*.user
+.vs/
+.vscode/
+.idea/
+*.nupkg
+*.log
+.DS_Store

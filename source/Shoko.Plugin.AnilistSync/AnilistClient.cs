@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Shoko.Plugin.AnilistSync;
+
+/// <summary>
+/// Talks to AniList's GraphQL API, one request at a time through the shared
+/// <see cref="RequestGate"/>. A 429 waits out Retry-After and tries again; a
+/// server error or network failure tries again after a short wait; a refused
+/// token is not retried.
+/// </summary>
+public sealed class AnilistClient : ITrackerService
+{
+    /// <inheritdoc/>
+    public string Name => "AniList";
+
+    /// <summary>The GraphQL endpoint.</summary>
+    public const string GraphQLUrl = "https://graphql.anilist.co";
+
+    /// <summary>The name of the <see cref="HttpClient"/> used.</summary>
+    public const string HttpClientName = "anilist-sync-graphql";
+
+    internal const int MaxAttempts = 3;
+
+    internal static readonly TimeSpan DefaultRetryAfter = TimeSpan.FromSeconds(60);
+
+    internal static readonly TimeSpan MaxRetryAfter = TimeSpan.FromMinutes(2);
+
+    internal const string MediaQuery = """
+        query ($id: Int) {
+          Media(id: $id, type: ANIME) {
+            id
+            episodes
+            mediaListEntry {
+              status
+              progress
+              repeat
+              startedAt { year month day }
+              completedAt { year month day }
+            }
+          }
+        }
+        """;
+
+    private readonly Func<HttpClient> _http;
+
+    private readonly RequestGate _gate;
+
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+
+    /// <summary>
+    /// Creates the client.
+    /// </summary>
+    /// <param name="http">Gives the HTTP client to send with.</param>
+    /// <param name="gate">The shared rate limit.</param>
+    /// <param name="delay">Waits between attempts; <see cref="Task.Delay(TimeSpan, CancellationToken)"/> unless a test swaps it.</param>
+    public AnilistClient(Func<HttpClient> http, RequestGate gate, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        _http = http;
+        _gate = gate;
+        _delay = delay ?? Task.Delay;
+    }
+
+    /// <inheritdoc/>
+    public async Task<TrackerMedia?> GetMediaAsync(string token, int mediaID, CancellationToken cancellationToken)
+    {
+        var data = await Send(token, MediaQuery, new JsonObject { ["id"] = mediaID }, notFoundIsNull: true, cancellationToken).ConfigureAwait(false);
+        if (data?["Media"] is not JsonObject media)
+            return null;
+
+        var entry = media["mediaListEntry"] is JsonObject e
+            ? new TrackerEntry(
+                ParseStatus(e["status"]?.GetValue<string>()),
+                e["progress"]?.GetValue<int?>() ?? 0,
+                e["repeat"]?.GetValue<int?>() ?? 0,
+                ParseDate(e["startedAt"]),
+                ParseDate(e["completedAt"]))
+            : null;
+        return new TrackerMedia(media["id"]?.GetValue<int>() ?? mediaID, media["episodes"]?.GetValue<int?>(), entry);
+    }
+
+    /// <inheritdoc/>
+    public async Task SaveEntryAsync(string token, EntryUpdate update, CancellationToken cancellationToken)
+    {
+        var (query, variables) = BuildSaveMutation(update);
+        await Send(token, query, variables, notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Builds the SaveMediaListEntry mutation with only the fields being set.
+    /// </summary>
+    internal static (string Query, JsonObject Variables) BuildSaveMutation(EntryUpdate update)
+    {
+        var declarations = new List<string> { "$mediaId: Int" };
+        var arguments = new List<string> { "mediaId: $mediaId" };
+        var variables = new JsonObject { ["mediaId"] = update.MediaID };
+        if (update.Status is { } status)
+        {
+            declarations.Add("$status: MediaListStatus");
+            arguments.Add("status: $status");
+            variables["status"] = StatusName(status);
+        }
+
+        if (update.Progress is { } progress)
+        {
+            declarations.Add("$progress: Int");
+            arguments.Add("progress: $progress");
+            variables["progress"] = progress;
+        }
+
+        if (update.Repeat is { } repeat)
+        {
+            declarations.Add("$repeat: Int");
+            arguments.Add("repeat: $repeat");
+            variables["repeat"] = repeat;
+        }
+
+        if (update.StartedAt is { IsEmpty: false } started)
+        {
+            declarations.Add("$startedAt: FuzzyDateInput");
+            arguments.Add("startedAt: $startedAt");
+            variables["startedAt"] = DateNode(started);
+        }
+
+        if (update.CompletedAt is { IsEmpty: false } completed)
+        {
+            declarations.Add("$completedAt: FuzzyDateInput");
+            arguments.Add("completedAt: $completedAt");
+            variables["completedAt"] = DateNode(completed);
+        }
+
+        var query = $"mutation ({string.Join(", ", declarations)}) {{ SaveMediaListEntry({string.Join(", ", arguments)}) {{ id status progress repeat }} }}";
+        return (query, variables);
+    }
+
+    private async Task<JsonNode?> Send(string token, string query, JsonObject variables, bool notFoundIsNull, CancellationToken cancellationToken)
+    {
+        var body = new JsonObject { ["query"] = query, ["variables"] = variables }.ToJsonString();
+        for (var attempt = 1; ; attempt++)
+        {
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            HttpResponseMessage response;
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, GraphQLUrl)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Trim());
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                response = await _http().SendAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
+            {
+                if (attempt >= MaxAttempts)
+                    throw new TrackerException($"AniList could not be reached: {ex.Message}", isTransient: true);
+                await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            using (response)
+            {
+                var status = response.StatusCode;
+                if (status is HttpStatusCode.TooManyRequests)
+                {
+                    // The gate holds this and every other request back until then.
+                    _gate.PauseFor(RetryAfter(response));
+                    if (attempt >= MaxAttempts)
+                        throw new TrackerException("AniList kept answering 429 Too Many Requests.", isTransient: true);
+                    continue;
+                }
+
+                if ((int)status >= 500)
+                {
+                    if (attempt >= MaxAttempts)
+                        throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: true);
+                    await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                JsonNode? json;
+                try
+                {
+                    json = JsonNode.Parse(text);
+                }
+                catch (JsonException)
+                {
+                    throw new TrackerException($"AniList answered HTTP {(int)status} with a body that is not JSON.", isTransient: false);
+                }
+
+                var errors = json?["errors"] as JsonArray;
+                if (errors is { Count: > 0 })
+                {
+                    var statuses = errors.Select(e => e?["status"]?.GetValue<int?>()).ToList();
+                    var messages = string.Join("; ", errors.Select(e => e?["message"]?.GetValue<string>()).Where(m => !string.IsNullOrEmpty(m)));
+                    if (notFoundIsNull && statuses.Contains(404))
+                        return null;
+                    if (status is HttpStatusCode.Unauthorized || statuses.Contains(401) || messages.Contains("Invalid token", StringComparison.OrdinalIgnoreCase))
+                        throw new TrackerException("AniList refused the access token; it may have expired. Paste a new one.", isTransient: false);
+                    throw new TrackerException($"AniList answered with an error: {messages}", isTransient: false);
+                }
+
+                if (!response.IsSuccessStatusCode)
+                    throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: false);
+
+                return json?["data"];
+            }
+        }
+    }
+
+    private static TimeSpan RetryAfter(HttpResponseMessage response)
+    {
+        var wait = response.Headers.RetryAfter switch
+        {
+            { Delta: { } delta } => delta,
+            { Date: { } date } => date - DateTimeOffset.UtcNow,
+            _ => response.Headers.TryGetValues("Retry-After", out var values) && int.TryParse(values.FirstOrDefault(), out var seconds)
+                ? TimeSpan.FromSeconds(seconds)
+                : DefaultRetryAfter,
+        };
+        if (wait < TimeSpan.FromSeconds(1))
+            wait = TimeSpan.FromSeconds(1);
+        return wait > MaxRetryAfter ? MaxRetryAfter : wait;
+    }
+
+    internal static string StatusName(ListStatus status) => status.ToString().ToUpperInvariant();
+
+    private static ListStatus? ParseStatus(string? text)
+        => Enum.TryParse<ListStatus>(text, ignoreCase: true, out var status) ? status : null;
+
+    private static FuzzyDate ParseDate(JsonNode? node)
+        => node is JsonObject o
+            ? new FuzzyDate(o["year"]?.GetValue<int?>(), o["month"]?.GetValue<int?>(), o["day"]?.GetValue<int?>())
+            : FuzzyDate.None;
+
+    private static JsonObject DateNode(FuzzyDate date)
+        => new() { ["year"] = date.Year, ["month"] = date.Month, ["day"] = date.Day };
+}
+
+/// <summary>
+/// Spaces AniList requests out to a number per minute, for all users
+/// together, and holds every request back after a 429.
+/// </summary>
+public sealed class RequestGate
+{
+    private readonly Func<int> _requestsPerMinute;
+
+    private readonly TimeProvider _time;
+
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+
+    private readonly SemaphoreSlim _lock = new(1, 1);
+
+    private DateTimeOffset _next = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Creates the gate.
+    /// </summary>
+    /// <param name="requestsPerMinute">Reads the current limit.</param>
+    /// <param name="time">The clock.</param>
+    /// <param name="delay">Waits; <see cref="Task.Delay(TimeSpan, CancellationToken)"/> unless a test swaps it.</param>
+    public RequestGate(Func<int> requestsPerMinute, TimeProvider time, Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        _requestsPerMinute = requestsPerMinute;
+        _time = time;
+        _delay = delay ?? Task.Delay;
+    }
+
+    /// <summary>
+    /// Waits for the next free slot.
+    /// </summary>
+    public async Task WaitAsync(CancellationToken cancellationToken)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var now = _time.GetUtcNow();
+            if (_next > now)
+                await _delay(_next - now, cancellationToken).ConfigureAwait(false);
+            var rpm = Math.Clamp(_requestsPerMinute(), 1, 90);
+            _next = Max(_next, _time.GetUtcNow()) + TimeSpan.FromSeconds(60.0 / rpm);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Holds every request back for a while, after AniList asked for it.
+    /// </summary>
+    public void PauseFor(TimeSpan wait)
+    {
+        var until = _time.GetUtcNow() + wait;
+        if (until > _next)
+            _next = until;
+    }
+
+    private static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+}

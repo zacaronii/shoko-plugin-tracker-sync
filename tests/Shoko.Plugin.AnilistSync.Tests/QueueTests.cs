@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using Shoko.Abstractions.Metadata;
+using Shoko.Abstractions.Metadata.CrossReferences;
+using Shoko.Abstractions.Metadata.Enums;
+using Shoko.Abstractions.Metadata.Services;
+using Shoko.Abstractions.Metadata.Shoko;
+using Shoko.Abstractions.User;
+using Shoko.Abstractions.User.Enums;
+using Shoko.Abstractions.User.Events;
+using Shoko.Abstractions.User.Services;
+
+namespace Shoko.Plugin.AnilistSync.Tests;
+
+/// <summary>A clock the test moves by hand.</summary>
+internal sealed class ManualClock : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow() => Now;
+}
+
+/// <summary>
+/// A tiny Shoko: one user, one series (AniDB 10) with regular episodes 1-3 and
+/// special S1, and their watch state.
+/// </summary>
+internal sealed class FakeShoko
+{
+    public const int SeriesID = 1;
+
+    public Mock<IUser> User { get; } = new();
+
+    public Mock<IShokoSeries> Series { get; } = new();
+
+    public Dictionary<int, Mock<IShokoEpisode>> Episodes { get; } = [];
+
+    public Dictionary<int, (DateTime? LastPlayedAt, int PlaybackCount)> Watched { get; } = [];
+
+    public Mock<IUserDataService> UserData { get; } = new();
+
+    public Mock<IUserService> Users { get; } = new();
+
+    public Mock<IMetadataService> Metadata { get; } = new();
+
+    public List<IMetadataSeriesCrossReference> Links { get; } = [];
+
+    public FakeShoko()
+    {
+        User.Setup(u => u.LocalID).Returns(1);
+        User.Setup(u => u.Username).Returns("Viewer");
+        Users.Setup(u => u.GetUserByID(1)).Returns(User.Object);
+
+        AddEpisode(11, EpisodeType.Episode, 1);
+        AddEpisode(12, EpisodeType.Episode, 2);
+        AddEpisode(13, EpisodeType.Episode, 3);
+        AddEpisode(21, EpisodeType.Special, 1);
+
+        Series.Setup(s => s.Title).Returns("Test Anime");
+        Series.Setup(s => s.AnidbAnimeID).Returns(10);
+        Series.Setup(s => s.Episodes).Returns(() => [.. Episodes.Values.Select(e => e.Object)]);
+        Series.Setup(s => s.MetadataSeriesCrossReferences).Returns(() => Links);
+        Series.Setup(s => s.MetadataMovieCrossReferences).Returns([]);
+        Metadata.Setup(m => m.GetShokoSeriesByID(SeriesID)).Returns(Series.Object);
+
+        UserData.Setup(u => u.GetEpisodeUserData(It.IsAny<IShokoEpisode>(), It.IsAny<IUser>()))
+            .Returns((IShokoEpisode episode, IUser _) => Data(episode.LocalID));
+    }
+
+    private void AddEpisode(int id, EpisodeType type, int number)
+    {
+        var episode = new Mock<IShokoEpisode>();
+        episode.Setup(e => e.LocalID).Returns(id);
+        episode.Setup(e => e.ShokoSeriesID).Returns(SeriesID);
+        episode.Setup(e => e.Type).Returns(type);
+        episode.Setup(e => e.EpisodeNumber).Returns(number);
+        Episodes[id] = episode;
+        Metadata.Setup(m => m.GetShokoEpisodeByID(id)).Returns(episode.Object);
+    }
+
+    public IEpisodeUserData Data(int episodeID)
+    {
+        var (last, count) = Watched.GetValueOrDefault(episodeID);
+        var data = new Mock<IEpisodeUserData>();
+        data.Setup(d => d.LastPlayedAt).Returns(last);
+        data.Setup(d => d.PlaybackCount).Returns(count);
+        return data.Object;
+    }
+
+    public void Watch(int episodeID)
+    {
+        var (_, count) = Watched.GetValueOrDefault(episodeID);
+        Watched[episodeID] = (new DateTime(2026, 11, 28), count + 1);
+    }
+
+    public EpisodeUserDataSavedEventArgs Saved(int episodeID, EpisodeUserDataSaveReason reason = EpisodeUserDataSaveReason.LastPlayedAt | EpisodeUserDataSaveReason.PlaybackCount, string? importSource = null)
+        => new()
+        {
+            VideoReason = VideoUserDataSaveReason.PlaybackEnd,
+            Reason = reason,
+            ImportSource = importSource,
+            User = User.Object,
+            Episode = Episodes[episodeID].Object,
+            UserData = Data(episodeID),
+        };
+}
+
+public class EventFilterTests
+{
+    [Fact]
+    public void Watch_IsAWatchEvent()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(11);
+        Assert.True(ShokoAdapter.IsWatchEvent(shoko.Saved(11)));
+    }
+
+    [Fact]
+    public void Special_IsIgnored()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(21);
+        Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(21)));
+    }
+
+    [Fact]
+    public void Unwatch_IsIgnored()
+    {
+        var shoko = new FakeShoko();
+        Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(11, EpisodeUserDataSaveReason.LastPlayedAt)));
+    }
+
+    [Fact]
+    public void Import_IsIgnored()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(11);
+        Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(11, EpisodeUserDataSaveReason.Import | EpisodeUserDataSaveReason.LastPlayedAt, "anidb")));
+    }
+
+    [Fact]
+    public void FavoriteOrRating_IsIgnored()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(11);
+        Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(11, EpisodeUserDataSaveReason.IsFavorite)));
+        Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(11, EpisodeUserDataSaveReason.UserRating)));
+    }
+}
+
+public class AdapterTests
+{
+    [Fact]
+    public void Snapshot_CountsRegularEpisodesOnly()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(11);
+        shoko.Watch(13);
+        shoko.Watch(21);
+
+        var snapshot = ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[13].Object, shoko.User.Object, shoko.UserData.Object);
+
+        Assert.Equal([1, 3], snapshot.Watched.Keys.Order());
+        Assert.Equal(3, snapshot.TriggerEpisodeNumber);
+        Assert.Equal(10, snapshot.AnidbAnimeID);
+        Assert.False(snapshot.TriggerIsRepeat);
+    }
+
+    [Fact]
+    public void Snapshot_RepeatWatch()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(11);
+        shoko.Watch(11);
+        Assert.True(ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[11].Object, shoko.User.Object, shoko.UserData.Object).TriggerIsRepeat);
+    }
+
+    [Fact]
+    public void ShokoAnilistLinks_AreRead()
+    {
+        var shoko = new FakeShoko();
+        shoko.Links.Add(Link("anilist", "555", ordering: 1));
+        shoko.Links.Add(Link("tmdb", "42", ordering: 0));
+        shoko.Links.Add(Link("anilist", "444", ordering: 0));
+
+        Assert.Equal([444, 555], ShokoAdapter.GetLinkedAnilistIDs(shoko.Series.Object));
+    }
+
+    [Fact]
+    public void OwnUserConfiguration_WinsOverTheAccountsList()
+    {
+        var config = new AnilistSyncConfiguration { Accounts = [new() { ShokoUsername = "viewer", AccessToken = "from-list", Enabled = true }] };
+        Assert.Equal("own", ShokoAdapter.ResolveSettings("Viewer", Make.Settings(token: "own"), config)?.AccessToken);
+        Assert.Equal("from-list", ShokoAdapter.ResolveSettings("Viewer", Make.Settings(token: null), config)?.AccessToken);
+        Assert.Equal("from-list", ShokoAdapter.ResolveSettings("Viewer", null, config)?.AccessToken);
+        Assert.Null(ShokoAdapter.ResolveSettings("Someone", null, config));
+    }
+
+    private static IMetadataSeriesCrossReference Link(string source, string id, int ordering)
+    {
+        var link = new Mock<IMetadataSeriesCrossReference>();
+        var parsed = MetadataSource.Parse(source);
+        link.Setup(l => l.Source).Returns(parsed);
+        link.Setup(l => l.ProviderID).Returns(new MetadataGuid(parsed, MetadataEntityType.Series, id));
+        link.Setup(l => l.Ordering).Returns(ordering);
+        return link.Object;
+    }
+}
+
+public class QueueTests
+{
+    private static (SyncQueue Queue, FakeAnilist Anilist, ManualClock Clock, FakeShoko Shoko) Setup(AnilistSyncUserConfiguration? own, AnilistSyncConfiguration? config = null)
+    {
+        config ??= new AnilistSyncConfiguration { DebounceSeconds = 15 };
+        var shoko = new FakeShoko();
+        var (client, anilist) = Make.Client();
+        anilist.Media[100] = new() { Episodes = 3 };
+        var mappings = new FakeMappings(new() { [10] = [MappingTarget.Identity(100)] });
+        var sync = Make.Sync(client, mappings, config);
+        var clock = new ManualClock();
+        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, _ => own, () => config, sync, clock, NullLogger.Instance);
+        return (queue, anilist, clock, shoko);
+    }
+
+    [Fact]
+    public async Task EventsForOneSeries_AreGatheredIntoOneUpdate()
+    {
+        var (queue, anilist, clock, shoko) = Setup(Make.Settings());
+        foreach (var id in new[] { 11, 12 })
+        {
+            shoko.Watch(id);
+            queue.OnEpisodeUserDataSaved(null, shoko.Saved(id));
+        }
+
+        Assert.Equal(1, queue.PendingCount);
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+        Assert.Empty(anilist.Requests);
+
+        clock.Now += TimeSpan.FromSeconds(16);
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+
+        Assert.Single(anilist.Mutations);
+        Assert.Equal(2, anilist.Media[100].Progress);
+        Assert.Equal("CURRENT", anilist.Media[100].Status);
+        Assert.Equal(0, queue.PendingCount);
+    }
+
+    [Fact]
+    public void NoToken_NothingIsQueued()
+    {
+        var (queue, _, _, shoko) = Setup(Make.Settings(token: null));
+        shoko.Watch(11);
+        queue.OnEpisodeUserDataSaved(null, shoko.Saved(11));
+        Assert.Equal(0, queue.PendingCount);
+    }
+
+    [Fact]
+    public void SpecialWatched_NothingIsQueued()
+    {
+        var (queue, _, _, shoko) = Setup(Make.Settings());
+        shoko.Watch(21);
+        queue.OnEpisodeUserDataSaved(null, shoko.Saved(21));
+        Assert.Equal(0, queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task TransientFailure_IsTriedAgainLater()
+    {
+        var (queue, anilist, clock, shoko) = Setup(Make.Settings(), new AnilistSyncConfiguration { DebounceSeconds = 0 });
+        for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+            anilist.Interjections.Enqueue(() => new HttpResponseMessage(System.Net.HttpStatusCode.BadGateway));
+        shoko.Watch(11);
+        queue.OnEpisodeUserDataSaved(null, shoko.Saved(11));
+
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(1, queue.PendingCount);
+        Assert.Equal(0, anilist.Media[100].Progress);
+
+        clock.Now += SyncQueue.RetryDelay;
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, queue.PendingCount);
+        Assert.Equal(1, anilist.Media[100].Progress);
+    }
+
+    [Fact]
+    public async Task BrokenShoko_NeverThrows()
+    {
+        var (queue, _, _, shoko) = Setup(Make.Settings(), new AnilistSyncConfiguration { DebounceSeconds = 0 });
+        shoko.Watch(11);
+        queue.OnEpisodeUserDataSaved(null, shoko.Saved(11));
+        shoko.Metadata.Setup(m => m.GetShokoSeriesByID(It.IsAny<int>())).Throws(new InvalidOperationException("boom"));
+
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, queue.PendingCount);
+
+        // A broken event is swallowed too.
+        queue.OnEpisodeUserDataSaved(null, null!);
+    }
+}

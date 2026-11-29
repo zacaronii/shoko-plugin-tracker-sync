@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Shoko.Plugin.AnilistSync.Tests;
+
+/// <summary>
+/// A stand-in for AniList's GraphQL endpoint: keeps one list per test, answers
+/// the Media query from it and applies SaveMediaListEntry to it. Records every
+/// request. Never touches the network.
+/// </summary>
+internal sealed class FakeAnilist : HttpMessageHandler
+{
+    public sealed class Anime
+    {
+        public int? Episodes { get; set; }
+        public string? Status { get; set; }
+        public int Progress { get; set; }
+        public int Repeat { get; set; }
+        public bool HasEntry => Status is not null;
+    }
+
+    public const string Token = "test-token";
+
+    public Dictionary<int, Anime> Media { get; } = [];
+
+    public List<JsonObject> Requests { get; } = [];
+
+    public List<JsonObject> Mutations => [.. Requests.Where(r => r["query"]!.GetValue<string>().TrimStart().StartsWith("mutation"))];
+
+    /// <summary>Answers to send before the real ones, e.g. a 429.</summary>
+    public Queue<Func<HttpResponseMessage>> Interjections { get; } = new();
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!.AsObject();
+        Requests.Add(body);
+        if (Interjections.TryDequeue(out var interjection))
+            return interjection();
+
+        if (request.Headers.Authorization is not { Scheme: "Bearer", Parameter: Token })
+            return Json("""{"data":null,"errors":[{"message":"Invalid token","status":400}]}""", HttpStatusCode.BadRequest);
+
+        var query = body["query"]!.GetValue<string>();
+        var variables = body["variables"]!.AsObject();
+        if (query.TrimStart().StartsWith("mutation"))
+        {
+            var id = variables["mediaId"]!.GetValue<int>();
+            var anime = Media[id];
+            if (variables["status"] is { } status)
+                anime.Status = status.GetValue<string>();
+            else
+                anime.Status ??= "CURRENT";
+            if (variables["progress"] is { } progress)
+                anime.Progress = progress.GetValue<int>();
+            if (variables["repeat"] is { } repeat)
+                anime.Repeat = repeat.GetValue<int>();
+            return Json("{\"data\":{\"SaveMediaListEntry\":{\"id\":1,\"status\":\"" + anime.Status + "\",\"progress\":" + anime.Progress + ",\"repeat\":" + anime.Repeat + "}}}");
+        }
+
+        var mediaID = variables["id"]!.GetValue<int>();
+        if (!Media.TryGetValue(mediaID, out var media))
+            return Json("""{"data":{"Media":null},"errors":[{"message":"Not Found.","status":404}]}""", HttpStatusCode.NotFound);
+        var entry = media.HasEntry
+            ? $$$"""{"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{"year":null,"month":null,"day":null},"completedAt":{"year":null,"month":null,"day":null}}"""
+            : "null";
+        var episodes = media.Episodes?.ToString() ?? "null";
+        return Json("{\"data\":{\"Media\":{\"id\":" + mediaID + ",\"episodes\":" + episodes + ",\"mediaListEntry\":" + entry + "}}}");
+    }
+
+    public static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)
+        => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+}
+
+internal sealed class FakeMappings(Dictionary<int, IReadOnlyList<MappingTarget>> data) : IMappingSource
+{
+    public int Calls { get; private set; }
+
+    public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, CancellationToken cancellationToken)
+    {
+        Calls++;
+        return Task.FromResult(data.GetValueOrDefault(anidbAnimeID) ?? []);
+    }
+}
+
+/// <summary>Records log lines.</summary>
+internal sealed class ListLogger : ILogger
+{
+    public List<string> Lines { get; } = [];
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        => Lines.Add($"{logLevel}: {formatter(state, exception)}");
+}
+
+internal static class Make
+{
+    public static readonly Func<TimeSpan, CancellationToken, Task> NoDelay = (_, _) => Task.CompletedTask;
+
+    public static (AnilistClient Client, FakeAnilist Fake) Client()
+    {
+        var fake = new FakeAnilist();
+        var http = new HttpClient(fake);
+        var gate = new RequestGate(() => 90, TimeProvider.System, NoDelay);
+        return (new AnilistClient(() => http, gate, NoDelay), fake);
+    }
+
+    public static AnilistSyncUserConfiguration Settings(bool dryRun = false, string? token = FakeAnilist.Token, bool rewatches = false, bool enabled = true)
+        => new() { Enabled = enabled, DryRun = dryRun, AccessToken = token, SyncRewatches = rewatches };
+
+    public static SeriesSnapshot Snapshot(int anidbID, IEnumerable<int> watched, int trigger, bool repeat = false, IReadOnlyList<int>? links = null)
+        => new("Test Anime", anidbID, links ?? [], watched.ToDictionary(n => n, n => (DateTime?)new DateTime(2026, 11, n % 28 + 1)), trigger, repeat);
+
+    public static SyncService Sync(ITrackerService client, IMappingSource mappings, AnilistSyncConfiguration? config = null, ILogger? logger = null)
+        => new(client, mappings, () => config ?? new AnilistSyncConfiguration(), logger ?? NullLogger.Instance);
+}
