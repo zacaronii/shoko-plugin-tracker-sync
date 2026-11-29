@@ -23,6 +23,9 @@
         <PluginOverview>Sends each Shoko user's watch progress to their AniList and MyAnimeList lists: progress, watching and completed. Never lowers progress and never touches scores. Connect each tracker with a button.</PluginOverview>
         <PluginNamespace>tracker-sync</PluginNamespace>
         <PluginTags>anilist,myanimelist,mal,sync,watch-state,scrobble</PluginTags>
+        <!-- Embedded and stamped by Shoko.BuildTools.Targets: the square icon shown beside the name (readable at 24 px) and the wide thumbnail. -->
+        <PluginIcon>Assets/icon.svg</PluginIcon>
+        <PluginThumbnail>Assets/thumbnail.svg</PluginThumbnail>
     </PropertyGroup>
 
     <ItemGroup>
