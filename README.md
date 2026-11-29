@@ -117,22 +117,29 @@ either way. If one refuses your address, there are two ways round it:
   `https://anilist.co/api/v2/oauth/authorize?client_id=YOUR_ID&response_type=token`,
   and paste the token into **AniList access token** (step 5).
 
-### 4. Enter the clients in Shoko, then connect
+### 4. Enter the clients, then connect
 
-1. In the Web UI, open **Settings → Plugins → Tracker Sync**. Under
-   **Connect**, enter the AniList client ID and secret, and the MyAnimeList
-   client ID and secret, then **save**. Shoko masks the secrets.
-2. Press **Connect AniList**. AniList's authorize page opens in a new tab.
-   Approve it. The tab then shows **Connected as YOUR-ANILIST-NAME**.
-3. Press **Connect MyAnimeList** and do the same.
-
-The settings page is for administrators, and the buttons connect the
-signed-in administrator's own account. Any other Shoko user connects from the
-**Connect page**:
+Open the **Connect page**. The Web UI lists it under **Plugins** in the
+settings sidebar as **Connect AniList and MyAnimeList**, or open it directly:
 
 ```
-http://SHOKO-ADDRESS:8111/plugin/tracker-sync/connect
+https://YOUR-SHOKO-ADDRESS/plugin/tracker-sync/connect
 ```
+
+1. As a Shoko admin, fill in the **API clients** box: the AniList client ID
+   and secret, the MyAnimeList client ID and secret, and the **Callback base
+   address** (prefilled with the address you opened Shoko on, when that is
+   https). The box links to both sites' app pages and has a **Copy** button
+   for the redirect URL. Save. The secrets are never shown again; leaving a
+   secret empty later keeps the saved one.
+2. Press **Connect** on AniList. Its authorize page opens in a new tab.
+   Approve it, and the tab shows **Connected as YOUR-ANILIST-NAME**.
+3. Press **Connect** on MyAnimeList and do the same.
+
+Shoko 6's Web UI has no settings page for a plugin's configuration, which is
+why the clients are entered here. Other Shoko users see the same page without
+the API clients box, and connect their own accounts; the tokens are always
+saved to the user who pressed Connect.
 
 The Web UI also lists it as a plugin page. Open it while signed in to the Web
 UI, in the same browser, and it signs in with the Web UI's stored session.

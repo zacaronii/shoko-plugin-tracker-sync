@@ -302,8 +302,12 @@ internal static class ConnectPages
           <p id="who" class="muted">Loading…</p>
           <div id="trackers"></div>
           <form class="card" id="clients" hidden>
-            <h2>API clients (admins)</h2>
-            <p class="muted">Create one app at each site with the redirect URL shown below, then paste its ID and secret here. A secret left empty keeps the saved one.</p>
+            <h2>API clients</h2>
+            <p class="muted">Each site needs an app of yours, made once. Give it this redirect URL:</p>
+            <p><code id="callbackAdmin"></code> <button type="button" id="copyCallback">Copy</button></p>
+            <p class="muted">AniList: <a href="https://anilist.co/settings/developer" target="_blank" rel="noopener noreferrer">open AniList's developer page</a>, choose Create New Client, paste the redirect URL, then copy the ID and secret below.<br>
+            MyAnimeList: <a href="https://myanimelist.net/apiconfig/create" target="_blank" rel="noopener noreferrer">open MyAnimeList's app form</a>, pick App Type "web", paste the redirect URL as the App Redirect URL, then copy the Client ID and Client Secret below.<br>
+            A secret left empty keeps the saved one.</p>
             <label class="field"><span>AniList client ID</span><input id="anilistId" autocomplete="off"></label>
             <label class="field"><span>AniList client secret</span><input id="anilistSecret" type="password" autocomplete="new-password"></label>
             <label class="field"><span>MyAnimeList client ID</span><input id="malId" autocomplete="off"></label>
@@ -311,10 +315,10 @@ internal static class ConnectPages
             <label class="field"><span>Callback base address (the address you open Shoko on, e.g. https://shoko.example.com)</span><input id="callbackBase" autocomplete="off"></label>
             <button type="submit" class="primary">Save</button> <span id="clientsSaved" class="ok" hidden>Saved.</span>
           </form>
-          <div class="card muted" id="help">
+          <div class="card muted" id="help" hidden>
             <p>Each tracker needs an API client whose redirect URL is exactly:</p>
             <p><code id="callback"></code></p>
-            <p>Enter its client ID and secret in Shoko's settings, under Plugins → Tracker Sync → Connect.</p>
+            <p>A Shoko admin enters each app's ID and secret on this page.</p>
           </div>
           <p id="error" class="bad" hidden></p>
         </main>
@@ -360,7 +364,9 @@ internal static class ConnectPages
           function render(status) {
             document.getElementById("who").textContent = "Signed in to Shoko as " + (status.Username || status.username) + ". The tokens are saved to this user only.";
             var callback = status.CallbackUrl || status.callbackUrl;
-            document.getElementById("callback").textContent = callback || "unknown: set the callback base address in the plugin's settings";
+            var shown = callback || "unknown: set the callback base address below";
+            document.getElementById("callback").textContent = shown;
+            document.getElementById("callbackAdmin").textContent = shown;
             var list = document.getElementById("trackers"); list.textContent = "";
             (status.Trackers || status.trackers || []).forEach(function (t) {
               var get = function (k) { return t[k] !== undefined ? t[k] : t[k.charAt(0).toLowerCase() + k.slice(1)]; };
@@ -388,7 +394,7 @@ internal static class ConnectPages
               if (!r.ok) return null;
               return r.json();
             }).then(function (c) {
-              if (!c) return;
+              if (!c) { document.getElementById("help").hidden = false; return; }
               var g = function (k) { return c[k] !== undefined ? c[k] : c[k.charAt(0).toLowerCase() + k.slice(1)]; };
               document.getElementById("anilistId").value = g("AnilistClientID") || "";
               document.getElementById("malId").value = g("MalClientID") || "";
@@ -398,8 +404,14 @@ internal static class ConnectPages
               cb.value = g("CallbackBaseUrl") || "";
               if (!cb.value && location.protocol === "https:") cb.placeholder = location.origin;
               document.getElementById("clients").hidden = false;
-            }).catch(function () {});
+            }).catch(function () { document.getElementById("help").hidden = false; });
           }
+          document.getElementById("copyCallback").addEventListener("click", function () {
+            var code = document.getElementById("callbackAdmin"), button = this;
+            var done = function () { button.textContent = "Copied"; setTimeout(function () { button.textContent = "Copy"; }, 1500); };
+            var select = function () { var r = document.createRange(); r.selectNodeContents(code); var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); button.textContent = "Press Ctrl/Cmd+C"; };
+            try { navigator.clipboard.writeText(code.textContent).then(done, select); } catch (e) { select(); }
+          });
           document.getElementById("clients").addEventListener("submit", function (ev) {
             ev.preventDefault();
             var cb = document.getElementById("callbackBase");
