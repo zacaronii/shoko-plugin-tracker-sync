@@ -51,8 +51,21 @@ public class MappingTests
         => Assert.Equal([new MappingTarget(400, 1, 40, 2)], Parsed.Get(40));
 
     [Fact]
-    public void RatioAndNonContiguousTargets_AreSkipped()
-        => Assert.Empty(Parsed.Get(50));
+    public void RatioAndNonContiguousTargets_AreRead()
+    {
+        var targets = Parsed.Get(50);
+        Assert.Equal(2, targets.Count);
+        Assert.Equal(2, targets.Single(t => t.MediaID == 500).Ratio);
+        Assert.Equal([new TargetSegment(1, 1), new TargetSegment(3, 3)], targets.Single(t => t.MediaID == 501).Segments!);
+    }
+
+    [Fact]
+    public void SpecialsScope_IsReadOnItsOwn()
+    {
+        var special = Assert.Single(Parsed.Get(10, EpisodeScope.Special));
+        Assert.Equal(101, special.MediaID);
+        Assert.Equal(EpisodeScope.Special, special.Scope);
+    }
 
     [Fact]
     public void NoAnilistTarget_OrNull_IsEmpty()
@@ -68,7 +81,7 @@ public class MappingTests
 
     [Fact]
     public void Count()
-        => Assert.Equal(4, Parsed.Count);
+        => Assert.Equal(5, Parsed.Count);
 
     [Theory]
     [InlineData("1-12", "1-13")]
@@ -76,8 +89,69 @@ public class MappingTests
     [InlineData("x", "1")]
     [InlineData("0", "1")]
     [InlineData("5-3", "5-3")]
+    [InlineData("1-12", "1-6,8-12")]
+    [InlineData("1-12", "1-6,5-11")]
+    [InlineData("1-12", "1-,20-25")]
+    [InlineData("1-2", "1-3|2")]
+    [InlineData("1-4", "1-3|-2")]
+    [InlineData("1-2", "1-4|0")]
+    [InlineData("1-2", "1-4|x")]
     public void MismatchedOrBadRanges_DoNotParse(string source, string target)
-        => Assert.False(AnimeMappings.TryParseRange(source, target, out _, out _, out _));
+        => Assert.False(AnimeMappings.TryParseRange(1, source, target, EpisodeScope.Regular, out _));
+
+    // ---- The anibridge-mappings v3 README's own examples ------------------
+    // "tmdb_show:500:s1": { "anilist:1003": { "1-12": "1-12", "14-": "13-" },
+    //                       "mal:2003": { "1-12": "1-6,8-13", "13-": "14-|2" } }
+    // (here with an AniDB source, which the plugin reads).
+    private const string Documented = """
+        {
+          "anidb:500:R": {
+            "anilist:1003": { "1-12": "1-12", "14-": "13-" },
+            "mal:2003": { "1-12": "1-6,8-13", "13-": "14-|2" }
+          }
+        }
+        """;
+
+    [Fact]
+    public void Documented_SourceGap_IsUnmapped()
+    {
+        var targets = AnimeMappings.Parse(Documented).Get(500);
+        Assert.Equal([new MappingTarget(1003, 1, 12, 1), new MappingTarget(1003, 14, null, 13)], targets);
+        // Source episode 13 is in neither range: it is skipped, not guessed.
+        Assert.DoesNotContain(targets, t => t.Contains(13));
+        var second = targets[1];
+        Assert.Equal(14, SyncRules.ComputeProgress(second, Enumerable.Range(1, 15)));
+    }
+
+    [Fact]
+    public void Documented_TargetGap_IsSkippedOver()
+    {
+        var first = AnimeMappings.Parse(Documented, "mal").Get(500)[0];
+        Assert.Equal(6, SyncRules.ComputeProgress(first, Enumerable.Range(1, 6)));
+        // Source 7 is target 8: target 7 is not in the source at all.
+        Assert.Equal(8, SyncRules.ComputeProgress(first, Enumerable.Range(1, 7)));
+        Assert.Equal(13, SyncRules.ComputeProgress(first, Enumerable.Range(1, 12)));
+    }
+
+    [Fact]
+    public void Documented_Ratio_OneSourceEpisodeIsTwoTargetEpisodes()
+    {
+        var second = AnimeMappings.Parse(Documented, "mal").Get(500)[1];
+        Assert.Equal(2, second.Ratio);
+        Assert.Equal(15, SyncRules.ComputeProgress(second, [13]));
+        Assert.Equal(17, SyncRules.ComputeProgress(second, [13, 14]));
+        Assert.Equal(0, SyncRules.ComputeProgress(second, [14]));
+    }
+
+    [Fact]
+    public void NegativeRatio_SeveralSourceEpisodesAreOneTargetEpisode()
+    {
+        Assert.True(AnimeMappings.TryParseRange(1, "1-4", "1-2|-2", EpisodeScope.Regular, out var target));
+        Assert.Equal(0, SyncRules.ComputeProgress(target, [1]));
+        Assert.Equal(1, SyncRules.ComputeProgress(target, [1, 2]));
+        Assert.Equal(1, SyncRules.ComputeProgress(target, [1, 2, 3]));
+        Assert.Equal(2, SyncRules.ComputeProgress(target, [1, 2, 3, 4]));
+    }
 
     [Fact]
     public async Task Store_DownloadsOnce_ThenUsesTheCache()

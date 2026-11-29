@@ -39,8 +39,19 @@ public static class ShokoAdapter
             return false;
         if (!e.UserData.LastPlayedAt.HasValue)
             return false;
-        return e.Episode.Type is EpisodeType.Episode;
+        return ScopeOf(e.Episode) is not null;
     }
+
+    /// <summary>
+    /// The mapping scope of an episode: regular episodes and specials have
+    /// one; credits, trailers, parodies and others are never synced.
+    /// </summary>
+    public static EpisodeScope? ScopeOf(IShokoEpisode episode) => episode.Type switch
+    {
+        EpisodeType.Episode => EpisodeScope.Regular,
+        EpisodeType.Special => EpisodeScope.Special,
+        _ => null,
+    };
 
     /// <summary>
     /// Whether a saved episode is an unwatch: a regular episode whose last
@@ -52,7 +63,7 @@ public static class ShokoAdapter
             return false;
         if (!e.Reason.HasFlag(EpisodeUserDataSaveReason.LastPlayedAt) || e.UserData.LastPlayedAt.HasValue)
             return false;
-        return e.Episode.Type is EpisodeType.Episode;
+        return ScopeOf(e.Episode) is not null;
     }
 
     /// <summary>
@@ -98,10 +109,11 @@ public static class ShokoAdapter
     /// </summary>
     public static SeriesSnapshot BuildSnapshot(IShokoSeries series, IShokoEpisode trigger, IUser user, IUserDataService userData)
     {
+        var scope = ScopeOf(trigger) ?? EpisodeScope.Regular;
         var watched = new Dictionary<int, DateTime?>();
         foreach (var episode in series.Episodes)
         {
-            if (episode.Type is not EpisodeType.Episode)
+            if (ScopeOf(episode) != scope)
                 continue;
             var data = userData.GetEpisodeUserData(episode, user);
             if (data.LastPlayedAt.HasValue)
@@ -116,7 +128,8 @@ public static class ShokoAdapter
             watched,
             trigger.EpisodeNumber,
             triggerData.PlaybackCount > 1,
-            ToUtc(triggerData.LastPlayedAt)
+            ToUtc(triggerData.LastPlayedAt),
+            scope
         );
     }
 }

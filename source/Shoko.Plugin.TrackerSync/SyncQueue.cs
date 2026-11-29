@@ -83,7 +83,7 @@ public sealed class SyncQueue : BackgroundService
 
     private readonly ILogger _logger;
 
-    // UndoEpisodeID: 0 for a watch job (one per series), else the unwatched episode.
+    // UndoEpisodeID: 0 for a watch job of regular episodes (one per series), -1 for one of specials, else the unwatched episode.
     private readonly ConcurrentDictionary<(int UserID, int SeriesID, int UndoEpisodeID), Job> _pending = new();
 
     private readonly Lock _sentLock = new();
@@ -245,7 +245,7 @@ public sealed class SyncQueue : BackgroundService
                 MarkLive(lane, e.User, now);
             var due = now + TimeSpan.FromSeconds(Math.Max(0, _config().DebounceSeconds));
             var job = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, due, 1, null, now);
-            _pending[(job.UserID, job.SeriesID, 0)] = job;
+            _pending[(job.UserID, job.SeriesID, ShokoAdapter.ScopeOf(e.Episode) is EpisodeScope.Special ? -1 : 0)] = job;
         }
         catch (Exception ex)
         {
@@ -329,7 +329,7 @@ public sealed class SyncQueue : BackgroundService
                 foreach (var result in results)
                 {
                     if (result.Change is { } change)
-                        Remember(new SentRecord(job.UserID, lane.ID, job.SeriesID, change, _time.GetUtcNow(), 0));
+                        Remember(new SentRecord(job.UserID, lane.ID, job.SeriesID, change, _time.GetUtcNow(), 0, snapshot.Scope));
                 }
             }
             catch (TrackerException ex) when (ex.IsTransient && job.Attempt < MaxAttempts)
@@ -370,6 +370,7 @@ public sealed class SyncQueue : BackgroundService
             return [];
         var seriesName = _metadata.GetShokoSeriesByID(job.SeriesID)?.Title ?? $"series {job.SeriesID}";
         var number = episode.EpisodeNumber;
+        var scope = ShokoAdapter.ScopeOf(episode) ?? EpisodeScope.Regular;
 
         var retry = new List<string>();
         foreach (var lane in lanes)
@@ -382,13 +383,13 @@ public sealed class SyncQueue : BackgroundService
                     continue;
                 try
                 {
-                    await UndoOnLaneAsync(lane, account, user, job, seriesName, number, cancellationToken).ConfigureAwait(false);
+                    await UndoOnLaneAsync(lane, account, user, job, seriesName, number, scope, cancellationToken).ConfigureAwait(false);
                 }
                 catch (TrackerAuthException) when (lane.ForceRefresh is not null)
                 {
                     account = await lane.ForceRefresh(user, cancellationToken).ConfigureAwait(false);
                     if (account is not null)
-                        await UndoOnLaneAsync(lane, account, user, job, seriesName, number, cancellationToken).ConfigureAwait(false);
+                        await UndoOnLaneAsync(lane, account, user, job, seriesName, number, scope, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (TrackerException ex) when (ex.IsTransient && job.Attempt < MaxAttempts)
@@ -413,7 +414,7 @@ public sealed class SyncQueue : BackgroundService
         return retry;
     }
 
-    private async Task UndoOnLaneAsync(TrackerLane lane, TrackerAccount account, IUser user, Job job, string seriesName, int number, CancellationToken cancellationToken)
+    private async Task UndoOnLaneAsync(TrackerLane lane, TrackerAccount account, IUser user, Job job, string seriesName, int number, EpisodeScope scope, CancellationToken cancellationToken)
     {
         var name = lane.Sync.Tracker.Name;
         if (account.UndoWindow <= TimeSpan.Zero)
@@ -428,7 +429,7 @@ public sealed class SyncQueue : BackgroundService
         {
             Prune();
             found = [.. _sent
-                .Where(r => r.UserID == job.UserID && r.Tracker == lane.ID && r.SeriesID == job.SeriesID && r.Change.Episodes.Contains(number))
+                .Where(r => r.UserID == job.UserID && r.Tracker == lane.ID && r.SeriesID == job.SeriesID && r.Scope == scope && r.Change.Episodes.Contains(number))
                 .GroupBy(r => r.Change.MediaID)
                 .Select(g => g.MaxBy(r => r.Sequence)!)];
         }
@@ -545,7 +546,7 @@ public sealed class SyncQueue : BackgroundService
     // Trackers: the trackers still to sync; null for all. EventAt: when the (latest) event came.
     internal sealed record Job(int UserID, int SeriesID, int EpisodeID, DateTimeOffset Due, int Attempt, ImmutableHashSet<string>? Trackers, DateTimeOffset EventAt, bool Undo = false);
 
-    private sealed record SentRecord(int UserID, string Tracker, int SeriesID, SentChange Change, DateTimeOffset SentAt, long Sequence);
+    private sealed record SentRecord(int UserID, string Tracker, int SeriesID, SentChange Change, DateTimeOffset SentAt, long Sequence, EpisodeScope Scope = EpisodeScope.Regular);
 
     /// <summary>
     /// Settings read through a function; a change is applied to the loaded

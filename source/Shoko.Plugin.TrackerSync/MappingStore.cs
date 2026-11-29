@@ -26,6 +26,13 @@ public interface IMappingSource
     /// </summary>
     Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, CancellationToken cancellationToken)
         => provider == TrackerIDs.Anilist ? GetAsync(anidbAnimeID, cancellationToken) : Task.FromResult<IReadOnlyList<MappingTarget>>([]);
+
+    /// <summary>
+    /// The targets on one tracker of an AniDB anime's regular episodes or
+    /// specials; empty when there are none.
+    /// </summary>
+    Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, EpisodeScope scope, CancellationToken cancellationToken)
+        => scope is EpisodeScope.Regular ? GetAsync(anidbAnimeID, provider, cancellationToken) : Task.FromResult<IReadOnlyList<MappingTarget>>([]);
 }
 
 /// <summary>
@@ -82,12 +89,16 @@ public sealed class MappingStore : IMappingSource
         => GetAsync(anidbAnimeID, TrackerIDs.Anilist, cancellationToken);
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, CancellationToken cancellationToken)
+        => GetAsync(anidbAnimeID, provider, EpisodeScope.Regular, cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, EpisodeScope scope, CancellationToken cancellationToken)
     {
         try
         {
             var mappings = await EnsureLoaded(cancellationToken).ConfigureAwait(false);
-            return provider == TrackerIDs.MyAnimeList ? _malMappings.Get(anidbAnimeID) : mappings.Get(anidbAnimeID);
+            return provider == TrackerIDs.MyAnimeList ? _malMappings.Get(anidbAnimeID, scope) : mappings.Get(anidbAnimeID, scope);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {

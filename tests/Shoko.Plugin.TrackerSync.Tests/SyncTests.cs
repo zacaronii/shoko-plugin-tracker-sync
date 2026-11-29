@@ -141,6 +141,29 @@ public class SyncServiceTests
     }
 
     [Fact]
+    public async Task Special_GoesToTheSpecialsTarget_NeverToShokosLinkOrTheRegularOne()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12 };
+        fake.Media[101] = new() { Episodes = 1 };
+        var mappings = new ProviderMappings(new()
+        {
+            [TrackerIDs.Anilist] = new() { [10] = [MappingTarget.Identity(100)] },
+            ["anilist:S"] = new() { [10] = [new MappingTarget(101, 1, 1, 1) { Scope = EpisodeScope.Special }] },
+        });
+        var special = Make.Snapshot(10, [1], 1, links: [100]) with { Scope = EpisodeScope.Special };
+
+        Assert.Equal([SyncOutcome.Sent], await Make.Sync(client, mappings).SyncAsync(Make.Settings(), "user", special, TestContext.Current.CancellationToken));
+        Assert.Equal(("COMPLETED", 1), (fake.Media[101].Status, fake.Media[101].Progress));
+        Assert.Null(fake.Media[100].Status);
+
+        // An unmapped special is skipped, not sent to the series' own entry.
+        var unmapped = Make.Snapshot(10, [2], 2, links: [100]) with { Scope = EpisodeScope.Special };
+        Assert.Equal([SyncOutcome.NoTarget], await Make.Sync(client, mappings).SyncAsync(Make.Settings(), "user", unmapped, TestContext.Current.CancellationToken));
+        Assert.Null(fake.Media[100].Status);
+    }
+
+    [Fact]
     public async Task MappedIDMissingOnAnilist()
     {
         var (client, _) = Make.Client();

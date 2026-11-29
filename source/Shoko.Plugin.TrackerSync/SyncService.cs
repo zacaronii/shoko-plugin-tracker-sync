@@ -129,15 +129,16 @@ public sealed class SyncService
         }
 
         var config = _config();
-        var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, cancellationToken).ConfigureAwait(false);
-        // Shoko's links come from the AniList metadata plugin, so they only name AniList entries.
-        var linked = _client.ID == TrackerIDs.Anilist ? snapshot.LinkedMediaIDs : [];
+        var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, snapshot.Scope, cancellationToken).ConfigureAwait(false);
+        // Shoko's links come from the AniList metadata plugin, so they only name AniList entries,
+        // and they link the series (its regular episodes), never a special on its own.
+        var linked = _client.ID == TrackerIDs.Anilist && snapshot.Scope is EpisodeScope.Regular ? snapshot.LinkedMediaIDs : [];
         var targets = SyncRules.ResolveTargets(linked, mapped, config.UseShokoLinks, snapshot.TriggerEpisodeNumber)
             .Where(t => t.Contains(snapshot.TriggerEpisodeNumber))
             .ToList();
         if (targets.Count is 0)
         {
-            _logger.LogInformation("No {Tracker} entry found for {Series} (AniDB {AnidbID}) episode {Episode}; nothing sent for {User}.", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, snapshot.TriggerEpisodeNumber, username);
+            _logger.LogInformation("No {Tracker} entry found for {Series} (AniDB {AnidbID}) episode {Episode}; nothing sent for {User}.", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, EpisodeLabel(snapshot), username);
             return [new(SyncOutcome.NoTarget)];
         }
 
@@ -249,13 +250,15 @@ public sealed class SyncService
         var episodes = new HashSet<int> { snapshot.TriggerEpisodeNumber };
         foreach (var number in snapshot.Watched.Keys)
         {
-            var onTracker = target.TargetStart + (number - target.SourceStart);
-            if (target.Contains(number) && onTracker > before && onTracker <= after)
+            if (target.ProgressAt(number) is { } onTracker && onTracker > before && onTracker <= after)
                 episodes.Add(number);
         }
 
         return new SentChange(media.ID, prior, update.Status ?? prior?.Status ?? ListStatus.Current, after, episodes, dryRun);
     }
+
+    private static string EpisodeLabel(SeriesSnapshot snapshot)
+        => snapshot.Scope is EpisodeScope.Special ? $"S{snapshot.TriggerEpisodeNumber}" : snapshot.TriggerEpisodeNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static string Describe(TrackerMedia media)
         => media.Entry is { } entry

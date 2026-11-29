@@ -144,6 +144,10 @@ internal sealed class ProviderMappings(Dictionary<string, Dictionary<int, IReadO
 
     public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, CancellationToken cancellationToken)
         => Task.FromResult(data.GetValueOrDefault(provider)?.GetValueOrDefault(anidbAnimeID) ?? []);
+
+    /// <summary>Specials come from the provider's key with ":S" added.</summary>
+    public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, EpisodeScope scope, CancellationToken cancellationToken)
+        => GetAsync(anidbAnimeID, scope is EpisodeScope.Special ? provider + ":S" : provider, cancellationToken);
 }
 
 /// <summary>User settings kept in memory, by user ID.</summary>

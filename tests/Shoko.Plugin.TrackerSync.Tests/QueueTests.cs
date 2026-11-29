@@ -55,6 +55,7 @@ internal sealed class FakeShoko
         AddEpisode(12, EpisodeType.Episode, 2);
         AddEpisode(13, EpisodeType.Episode, 3);
         AddEpisode(21, EpisodeType.Special, 1);
+        AddEpisode(31, EpisodeType.Credits, 1);
 
         Series.Setup(s => s.Title).Returns("Test Anime");
         Series.Setup(s => s.AnidbAnimeID).Returns(10);
@@ -126,11 +127,21 @@ public class EventFilterTests
     }
 
     [Fact]
-    public void Special_IsIgnored()
+    public void Credits_AreIgnored()
     {
         var shoko = new FakeShoko();
+        shoko.Watch(31);
+        Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(31)));
+    }
+
+    [Fact]
+    public void Special_IsAWatchEvent_ForTheSpecialsScope()
+    {
+        // Specials count only where the mapping file maps AniDB specials (anidb:N:S) to an entry of their own.
+        var shoko = new FakeShoko();
         shoko.Watch(21);
-        Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(21)));
+        Assert.True(ShokoAdapter.IsWatchEvent(shoko.Saved(21)));
+        Assert.Equal(EpisodeScope.Special, ShokoAdapter.ScopeOf(shoko.Episodes[21].Object));
     }
 
     [Fact]
@@ -154,9 +165,9 @@ public class EventFilterTests
         var shoko = new FakeShoko();
         shoko.Watch(11);
         Assert.False(ShokoAdapter.IsUnwatchEvent(shoko.Saved(11)));
-        shoko.Watch(21);
-        shoko.Unwatch(21);
-        Assert.False(ShokoAdapter.IsUnwatchEvent(shoko.Saved(21, EpisodeUserDataSaveReason.LastPlayedAt)));
+        shoko.Watch(31);
+        shoko.Unwatch(31);
+        Assert.False(ShokoAdapter.IsUnwatchEvent(shoko.Saved(31, EpisodeUserDataSaveReason.LastPlayedAt)));
     }
 
     [Fact]
@@ -190,6 +201,7 @@ public class AdapterTests
         var snapshot = ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[13].Object, shoko.User.Object, shoko.UserData.Object);
 
         Assert.Equal([1, 3], snapshot.Watched.Keys.Order());
+        Assert.Equal(EpisodeScope.Regular, snapshot.Scope);
         Assert.Equal(3, snapshot.TriggerEpisodeNumber);
         Assert.Equal(10, snapshot.AnidbAnimeID);
         Assert.False(snapshot.TriggerIsRepeat);
@@ -297,11 +309,23 @@ public class QueueTests
     }
 
     [Fact]
-    public void SpecialWatched_NothingIsQueued()
+    public async Task SpecialWatched_WithoutASpecialsMapping_SendsNothing()
     {
-        var (queue, _, _, shoko) = Setup(Make.Settings());
+        var (queue, anilist, clock, shoko) = Setup(Make.Settings());
         shoko.Watch(21);
         queue.OnEpisodeUserDataSaved(null, shoko.Saved(21));
+        clock.Now += TimeSpan.FromSeconds(16);
+        await queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+        Assert.Empty(anilist.Mutations);
+        Assert.Equal(0, anilist.Media[100].Progress);
+    }
+
+    [Fact]
+    public void CreditsWatched_NothingIsQueued()
+    {
+        var (queue, _, _, shoko) = Setup(Make.Settings());
+        shoko.Watch(31);
+        queue.OnEpisodeUserDataSaved(null, shoko.Saved(31));
         Assert.Equal(0, queue.PendingCount);
     }
 

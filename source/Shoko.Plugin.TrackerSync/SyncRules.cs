@@ -15,6 +15,7 @@ namespace Shoko.Plugin.TrackerSync;
 /// <param name="TriggerEpisodeNumber">The regular episode whose watch started the sync.</param>
 /// <param name="TriggerIsRepeat">Whether that episode had been watched before (played more than once).</param>
 /// <param name="WatchedAt">When the triggering watch happened (UTC), compared with a tracker's "live since"; <c>null</c> when unknown.</param>
+/// <param name="Scope">Whether the trigger (and <paramref name="Watched"/>) are regular episodes or specials.</param>
 public sealed record SeriesSnapshot(
     string SeriesName,
     int AnidbAnimeID,
@@ -22,7 +23,8 @@ public sealed record SeriesSnapshot(
     IReadOnlyDictionary<int, DateTime?> Watched,
     int TriggerEpisodeNumber,
     bool TriggerIsRepeat,
-    DateTimeOffset? WatchedAt = null
+    DateTimeOffset? WatchedAt = null,
+    EpisodeScope Scope = EpisodeScope.Regular
 );
 
 /// <summary>
@@ -92,7 +94,7 @@ public static class SyncRules
         var run = 0;
         while (target.Contains(target.SourceStart + run) && watched.Contains(target.SourceStart + run))
             run++;
-        return run is 0 ? 0 : target.TargetStart + run - 1;
+        return target.ProgressThrough(run) ?? 0;
     }
 
     /// <summary>
@@ -107,7 +109,7 @@ public static class SyncRules
     {
         var inTarget = snapshot.Watched.Where(w => target.Contains(w.Key)).ToList();
         var progress = ComputeProgress(target, snapshot.Watched.Keys);
-        var triggerEpisode = target.TargetStart + (snapshot.TriggerEpisodeNumber - target.SourceStart);
+        var triggerEpisode = target.ProgressAt(snapshot.TriggerEpisodeNumber) ?? 0;
         var firstWatched = Earliest(inTarget.Select(w => w.Value));
         var lastWatched = Latest(inTarget.Select(w => w.Value));
         var total = media.Episodes is > 0 ? media.Episodes : null;
