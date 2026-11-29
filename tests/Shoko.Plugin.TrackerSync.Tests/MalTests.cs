@@ -135,6 +135,8 @@ public class MalClientTests
         Assert.Equal("completed", fake.Media[5100].Status);
         Assert.Equal(1, fake.Media[5100].Watched);
 
+        await Sync(client, Account(rewatches: true), [1, 2, 3], 2, repeat: true);
+        Assert.Equal(2, fake.Media[5100].Watched);
         await Sync(client, Account(rewatches: true), [1, 2, 3], 3, repeat: true);
         Assert.False(fake.Media[5100].Rewatching);
         Assert.Equal(2, fake.Media[5100].Times);

@@ -150,7 +150,7 @@ public static class SyncRules
         // Never past the tracker's episode count (an identity target is open-ended).
         int Clamp(int value) => total is { } t && value > t ? t : value;
         var progress = Clamp(ComputeProgress(target, snapshot.Watched.Keys, media.Entry is { Status: not (ListStatus.Completed or ListStatus.Repeating) } counted ? counted.Progress : 0));
-        var triggerEpisode = Clamp(target.ProgressAt(snapshot.TriggerEpisodeNumber) ?? 0);
+        var triggerWatched = snapshot.Watched.ContainsKey(snapshot.TriggerEpisodeNumber);
         var firstWatched = Earliest(inTarget.Select(w => w.Value));
         var lastWatched = Latest(inTarget.Select(w => w.Value));
         // Completed only once the anime has finished airing, even when progress reaches the known count.
@@ -174,19 +174,31 @@ public static class SyncRules
         switch (entry.Status)
         {
             case ListStatus.Completed:
-                if (!syncRewatches || !snapshot.TriggerIsRepeat || triggerEpisode != 1)
+            {
+                // A rewatch starts with a real rewatch of the target's first episode.
+                if (!syncRewatches || !snapshot.TriggerIsRepeat || !triggerWatched || snapshot.TriggerEpisodeNumber != target.SourceStart)
                     return null;
-                // A one-episode anime is finished again as soon as it starts.
-                if (Completes(1))
+                var rewatch = Clamp(RewatchProgress(target, snapshot, 0));
+                // Finished again at once (a one-episode anime, or the whole run rewatched in one batch).
+                if (Completes(rewatch) && AllWatched(target, snapshot, total!.Value))
                     return new EntryUpdate(media.ID, Repeat: entry.Repeat + 1);
-                return new EntryUpdate(media.ID, Status: ListStatus.Repeating, Progress: 1);
+                return new EntryUpdate(media.ID, Status: ListStatus.Repeating, Progress: rewatch);
+            }
 
             case ListStatus.Repeating:
-                if (!syncRewatches || triggerEpisode <= entry.Progress)
+            {
+                if (!syncRewatches || !triggerWatched)
                     return null;
-                if (Completes(triggerEpisode))
+                var rewatch = Clamp(RewatchProgress(target, snapshot, entry.Progress));
+                if (rewatch <= entry.Progress)
+                    return null;
+                // Completed again only when every episode of the run is really watched.
+                if (Completes(rewatch) && AllWatched(target, snapshot, total!.Value))
                     return new EntryUpdate(media.ID, Status: ListStatus.Completed, Progress: total, Repeat: entry.Repeat + 1);
-                return new EntryUpdate(media.ID, Progress: triggerEpisode);
+                if (Completes(rewatch))
+                    return null;
+                return new EntryUpdate(media.ID, Progress: rewatch);
+            }
 
             default:
             {
@@ -217,6 +229,41 @@ public static class SyncRules
                 );
             }
         }
+    }
+
+    /// <summary>
+    /// The progress of a rewatch: the gap-free run from the target's first
+    /// episode over the episodes rewatched in this sync and those the
+    /// tracker's rewatch progress already counts, where each must also be
+    /// watched in Shoko.
+    /// </summary>
+    internal static int RewatchProgress(MappingTarget target, SeriesSnapshot snapshot, int trackerProgress)
+    {
+        var counted = new HashSet<int>(snapshot.Rewatched.Where(snapshot.Watched.ContainsKey));
+        for (var number = target.SourceStart; target.ProgressAt(number) is { } at && at <= trackerProgress; number++)
+        {
+            if (snapshot.Watched.ContainsKey(number))
+                counted.Add(number);
+        }
+
+        var run = 0;
+        while (target.Contains(target.SourceStart + run) && counted.Contains(target.SourceStart + run))
+            run++;
+        return target.ProgressThrough(run) ?? 0;
+    }
+
+    // Whether every source episode up to the tracker's last episode is watched in Shoko.
+    private static bool AllWatched(MappingTarget target, SeriesSnapshot snapshot, int total)
+    {
+        for (var number = target.SourceStart; target.ProgressAt(number) is { } at; number++)
+        {
+            if (!snapshot.Watched.ContainsKey(number))
+                return false;
+            if (at >= total)
+                return true;
+        }
+
+        return false;
     }
 
     private static FuzzyDate? Date(DateTime? value) => value is { } date ? FuzzyDate.From(date) : null;

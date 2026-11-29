@@ -204,6 +204,33 @@ public class StatusTests
     }
 
     [Fact]
+    public void Rewatch_JumpAhead_SendsNothing_NeverCompletes()
+    {
+        // Rewatching at 3; episode 12 played again, 4-11 not rewatched.
+        Assert.Null(SyncRules.Plan(Media(12, ListStatus.Repeating, 3, repeat: 1), Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 12, repeat: true), true));
+    }
+
+    [Fact]
+    public void Rewatch_TriggerNotWatched_SendsNothing()
+        => Assert.Null(SyncRules.Plan(Media(12, ListStatus.Repeating, 11, repeat: 1), Whole, Make.Snapshot(1, Enumerable.Range(1, 11), 12, repeat: true), true));
+
+    [Fact]
+    public void Rewatch_AnEpisodeOfTheRunUnwatched_NeverCompletes()
+    {
+        var watched = Enumerable.Range(1, 12).Where(n => n != 5);
+        Assert.Null(SyncRules.Plan(Media(12, ListStatus.Repeating, 11, repeat: 1), Whole, Make.Snapshot(1, watched, 12, repeat: true), true));
+    }
+
+    [Fact]
+    public void Rewatch_NextEpisode_RaisesProgressByTheRun()
+    {
+        var update = SyncRules.Plan(Media(12, ListStatus.Repeating, 3, repeat: 1), Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 4, repeat: true), true);
+        Assert.Equal(4, update!.Progress);
+        Assert.Null(update.Status);
+        Assert.Null(update.Repeat);
+    }
+
+    [Fact]
     public void Rewatch_Off_LeavesRepeatingAlone()
         => Assert.Null(SyncRules.Plan(Media(12, ListStatus.Repeating, 3), Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 4, repeat: true), false));
 }
