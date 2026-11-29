@@ -1,0 +1,182 @@
+name: Release Build
+
+# Fires when a release is published: builds the archive at the release's
+# tag, uploads it to the release, and writes the release entry into the
+# manifest on the `metadata` branch, which Shoko reads as a package
+# repository. Adapted from the release workflow of Shoko's own TMDB and
+# AniList plugins.
+
+on:
+  release:
+    types: [published]
+
+env:
+  # The published manifest lives on a branch of its own and CI writes
+  # nowhere else. A manifest committed to `main` would be a bot commit on
+  # the branch people work from, which everyone then has to pull before
+  # their next push.
+  METADATA_BRANCH: metadata
+  # One manifest at the branch root. This repository holds one plugin and
+  # cuts stable releases alone, so there is neither a plugin axis nor a
+  # channel axis to spend a path segment on. Shoko's repository URL is the
+  # raw view of this file:
+  # https://raw.githubusercontent.com/<owner>/<repo>/metadata/manifest.json
+  MANIFEST_PATH: manifest.json
+  # The stub in the work tree. The project sits one level deeper than in
+  # the TMDB layout (`source/<project>/`), so `Shoko.BuildTools.Targets`
+  # does not find this file from it; it needs nothing from it either, since
+  # the project states the id, name, overview, namespace and tags itself
+  # (the `Plugin*` properties). shoko-build is pointed at it with
+  # --manifest, takes the authors and URLs from it, checks the id against
+  # the project's and writes the release entry back into it. The live
+  # manifest is pulled over it before anything builds, and the reset in the
+  # last step puts the stub back.
+  IDENTITY_MANIFEST: manifest.json
+  # The plugin project, which is where shoko-build has to run.
+  PROJECT_DIR: source/Shoko.Plugin.TrackerSync
+  # GitHub serves release assets from its own download route under the
+  # repository, so the base is the server and repository this run already
+  # names rather than a CDN in front of them.
+  ASSET_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download
+
+jobs:
+  build:
+    # Pinned. `ubuntu-latest` is a moving pointer, and 24.04 is the image
+    # that carries node24, which the action pins below need, node20 being
+    # end of life.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The image has no SDK. `global-json-file` rather than a literal
+      # version, so this cannot drift from what a developer builds with.
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      # shoko-build keys a manifest entry by the project's `<Version>`
+      # (Directory.Build.props), not by the tag, so a tag cut without
+      # bumping the version rewrites the previous entry in place instead of
+      # adding one, leaving a manifest whose `version` and `tag` disagree.
+      # Fail here rather than publish that.
+      - name: Check the version matches the tag
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          VERSION=$(dotnet msbuild "${PROJECT_DIR}" -getProperty:Version -nologo)
+          if [ "${TAG#v}" != "${VERSION}" ]; then
+            echo "Tag ${TAG} does not match <Version> ${VERSION} in Directory.Build.props." >&2
+            echo "Bump the version, or re-cut the tag as v${VERSION}." >&2
+            exit 1
+          fi
+
+      - name: Fetch the live manifest
+        run: |
+          # checkout only sets up a remote-tracking ref for the branch it
+          # checked out, hence the explicit refspec.
+          #
+          # No fallback. The branch is seeded by hand once (see the
+          # README's "Releasing"); falling back to the stub in the work
+          # tree would publish a release against a description that says
+          # it is a stub, with an empty release list in front of it. A
+          # fetch of a refspec naming a branch the remote does not have
+          # exits 128 with "couldn't find remote ref", so a first run
+          # stops here, before the build and well before the upload.
+          git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}"
+          git show "origin/${METADATA_BRANCH}:${MANIFEST_PATH}" > "${IDENTITY_MANIFEST}"
+
+      - name: Read the release notes
+        env:
+          # Through the environment rather than as an expression inside
+          # `run:`. Release notes are arbitrary markdown from a human, and
+          # interpolating them into a shell script would let a backtick or
+          # a `$(` in someone's notes run as a command on the runner.
+          RELEASE_BODY: ${{ github.event.release.body }}
+        run: |
+          # GitHub carries the body on the release event, so it is taken
+          # from there rather than read back from the API. The file is
+          # always written, empty when the release carries no body: a
+          # --release-notes-path shoko-build cannot read stops it, while an
+          # empty one just leaves the notes off the release entry.
+          printf '%s' "${RELEASE_BODY}" > "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Build
+        run: dotnet build Shoko.Plugin.TrackerSync.slnx --configuration Release
+
+      # The tests never reach AniList or MyAnimeList: fake HTTP handlers
+      # stand in for both. Nothing is stamped into the build either: the
+      # plugin ships no API keys, and each install registers its own
+      # AniList and MyAnimeList clients on the Connect page.
+      - name: Test
+        run: dotnet test Shoko.Plugin.TrackerSync.slnx --configuration Release --no-build
+
+      # Pinned in .config/dotnet-tools.json, so the packaging of a release
+      # is reproducible instead of depending on whichever shoko-build is
+      # latest on the day it is cut. Bump the pin to pick up a newer
+      # manifest format.
+      - name: Restore the build tool
+        run: dotnet tool restore
+
+      # shoko-build discovers the plugin tags from the source, builds the
+      # project, packs the whole output directory (dependencies and the
+      # .deps.json included, not just the plugin assembly), checksums the
+      # archive and writes the release entry into the manifest with the
+      # abstraction version the assembly was actually compiled against. It
+      # reads the project from the working directory, hence PROJECT_DIR,
+      # and updates the manifest in place - the live one, fetched over the
+      # stub by the step above. The archive name is spelled out rather than
+      # taken from `{name}`, which is the display name "Tracker Sync" and
+      # would put a space in the download URL.
+      - name: Build and package
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          dotnet shoko-build \
+            --configuration Release \
+            --channel Stable \
+            --tag "${{ github.event.release.tag_name }}" \
+            --release-notes-path "${RUNNER_TEMP}/release-notes.md" \
+            --manifest "${GITHUB_WORKSPACE}/${IDENTITY_MANIFEST}" \
+            --output "${GITHUB_WORKSPACE}/dist/TrackerSync-{tag}-{runtime}.zip" \
+            --url "${ASSET_BASE_URL}/{tag}/TrackerSync-{tag}-{runtime}.zip"
+
+      # A glob rather than a name, so an archive per runtime identifier
+      # uploads without touching this step.
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            dist/*.zip \
+            --repo "${{ github.repository }}"
+
+      - name: Commit the manifest on the metadata branch
+        run: |
+          # The manifest travels in RUNNER_TEMP rather than in a stash: a
+          # stash of a path that already exists on the metadata branch
+          # conflicts on every apply. The work tree also has to be clean
+          # to switch branches, and the reset puts the stub back over the
+          # live manifest fetched above, so the copy has to happen first.
+          cp "${IDENTITY_MANIFEST}" "${RUNNER_TEMP}/manifest.json"
+          git reset --hard
+          git checkout -B "${METADATA_BRANCH}" "origin/${METADATA_BRANCH}"
+          cp "${RUNNER_TEMP}/manifest.json" "${MANIFEST_PATH}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "${MANIFEST_PATH}"
+          # The only commit and the only push, and it is on the metadata
+          # branch. Nothing lands on a source branch, so nobody has to
+          # pull a bot commit before their next change.
+          #
+          # Guarded, because `git commit` exits 1 on an empty index and
+          # this step runs after the asset is uploaded: a re-run that
+          # produced a byte-identical manifest would otherwise fail a
+          # release that had already succeeded.
+          if git diff --cached --quiet; then
+            echo "Manifest unchanged; nothing to commit."
+          else
+            git commit -m "ci: update manifest for ${{ github.event.release.tag_name }}"
+            git push origin "${METADATA_BRANCH}"
+          fi

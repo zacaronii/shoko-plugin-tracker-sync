@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ShokoAnime/ShokoServer/master/Shoko.BuildTools/manifest.schema.json",
+  "id": "4b9cf8fd-da9c-53bb-96aa-02a9bbdf7666",
+  "name": "Tracker Sync",
+  "overview": "Sends each Shoko user's watch progress to their AniList and MyAnimeList lists: progress, watching and completed. Never lowers progress and never touches scores. This is a stub manifest, not the published one. If you are reading it as a repository feed, you are on the wrong branch: the published identity and releases live on this repository's `metadata` branch, at `manifest.json`. CI pulls that file over this one before it builds anything. This copy exists so a local build has an id to match against.",
+  "namespace": "tracker-sync",
+  "authors": "zacaronii",
+  "repository_url": "https://github.com/zacaronii/shoko-plugin-tracker-sync",
+  "thumbnail_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/main/source/Shoko.Plugin.TrackerSync/Assets/thumbnail.svg",
+  "icon_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/main/source/Shoko.Plugin.TrackerSync/Assets/icon.svg",
+  "tags": ["anilist", "myanimelist", "mal", "sync", "watch-state", "scrobble"],
+  "releases": []
+}

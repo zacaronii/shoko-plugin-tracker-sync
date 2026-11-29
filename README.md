@@ -273,13 +273,94 @@ for both, including their token endpoints.
 
 ## Installing
 
+### From Shoko's Plugin Management
+
+1. In the Web UI, open **Settings → Plugin Management → Repositories** and
+   add this repository URL:
+
+   ```
+   https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/metadata/manifest.json
+   ```
+
+2. Open **Browse**, find **Tracker Sync** and install it. New releases are
+   offered there as updates.
+3. Register the two API clients, enter them on the Connect page, and
+   connect, as in [Setting it up](#setting-it-up). Dry run stays on until
+   you turn it off.
+
+The plugin ships no API keys of its own: each install registers its own
+AniList and MyAnimeList API clients and enters them on the Connect page.
+
+### By hand
+
 1. Stop Shoko.
-2. Copy the contents of `out/linux-x64/` into Shoko's data folder, under
-   `plugins/TrackerSync/`. For the Docker image, this is
+2. Copy the contents of `out/linux-x64/` (see [Building](#building)), or of
+   a release's zip, into Shoko's data folder, under `plugins/TrackerSync/`.
+   For the Docker image, this is
    `/home/shoko/.shoko/Shoko.CLI/plugins/TrackerSync/`.
 3. Start Shoko. The log lists `Initialized plugin "Tracker Sync"`.
-4. Register the two API clients, enter them in the plugin's settings, and
+4. Register the two API clients, enter them on the Connect page, and
    connect, as above. Dry run stays on until you turn it off.
+
+## Releasing
+
+Publishing a GitHub release runs `.github/workflows/release.yml`. It checks
+that the tag is `v` plus the `<Version>` in `Directory.Build.props`, builds
+and tests, packs the plugin with `shoko-build` (pinned in
+`.config/dotnet-tools.json`), uploads the zip to the release, and writes the
+release entry into `manifest.json` on the `metadata` branch. That file is the
+repository URL above. The `manifest.json` on `main` is only a stub with the
+plugin's id; the workflow never commits to `main`.
+
+To cut a release, bump `<Version>` in `Directory.Build.props`, merge, then
+publish a release tagged `v<Version>` from `main`. The release notes become
+the entry's notes in Shoko.
+
+**One-time setup: seed the `metadata` branch.** The workflow stops on its
+first step if the branch is missing, so create it once before the first
+release:
+
+```sh
+git fetch origin
+git worktree add --detach ../tracker-sync-metadata origin/main
+cd ../tracker-sync-metadata
+git switch --orphan metadata
+cat > manifest.json <<'EOF'
+{
+  "$schema": "https://raw.githubusercontent.com/ShokoAnime/ShokoServer/master/Shoko.BuildTools/manifest.schema.json",
+  "id": "4b9cf8fd-da9c-53bb-96aa-02a9bbdf7666",
+  "name": "Tracker Sync",
+  "overview": "Sends each Shoko user's watch progress to their AniList and MyAnimeList lists: progress, watching and completed. Never lowers progress and never touches scores. Connect each tracker with a button.",
+  "namespace": "tracker-sync",
+  "authors": "zacaronii",
+  "repository_url": "https://github.com/zacaronii/shoko-plugin-tracker-sync",
+  "thumbnail_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/main/source/Shoko.Plugin.TrackerSync/Assets/thumbnail.svg",
+  "icon_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/main/source/Shoko.Plugin.TrackerSync/Assets/icon.svg",
+  "tags": ["anilist", "myanimelist", "mal", "sync", "watch-state", "scrobble"],
+  "releases": []
+}
+EOF
+git add manifest.json
+git commit -m "Seed the plugin manifest"
+git push -u origin metadata
+cd -
+git worktree remove ../tracker-sync-metadata
+```
+
+To try the packaging locally without publishing anything, run `shoko-build`
+(with the .NET 10 SDK installed) against a copy of the stub, into a scratch
+folder:
+
+```sh
+dotnet tool restore
+mkdir -p out/proof && cp manifest.json out/proof/
+cd source/Shoko.Plugin.TrackerSync
+dotnet shoko-build -c Release --channel Stable \
+  --tag "v$(dotnet msbuild -getProperty:Version -nologo)" \
+  --manifest ../../out/proof/manifest.json \
+  --output '../../out/proof/TrackerSync-{tag}-{runtime}.zip' \
+  --url 'https://example.invalid/{tag}/TrackerSync-{tag}-{runtime}.zip'
+```
 
 ## License
 
