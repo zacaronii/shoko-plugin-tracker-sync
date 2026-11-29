@@ -187,6 +187,13 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
             variables["repeat"] = repeat;
         }
 
+        if (update.Private is { } isPrivate)
+        {
+            declarations.Add("$private: Boolean");
+            arguments.Add("private: $private");
+            variables["private"] = isPrivate;
+        }
+
         if (update.StartedAt is { IsEmpty: false } started)
         {
             declarations.Add("$startedAt: FuzzyDateInput");

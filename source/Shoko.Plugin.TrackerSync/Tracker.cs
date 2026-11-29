@@ -69,9 +69,17 @@ public sealed record TrackerMedia(int ID, int? Episodes, TrackerEntry? Entry, bo
 
 /// <summary>
 /// The fields to set on a list entry; <c>null</c> fields are left alone. There
-/// is no score field on purpose.
+/// is no score, notes, custom list or hidden field on purpose.
+/// <see cref="FuzzyDate.None"/> as a date clears it (only the undo does that).
 /// </summary>
-public sealed record EntryUpdate(int MediaID, ListStatus? Status = null, int? Progress = null, int? Repeat = null, FuzzyDate? StartedAt = null, FuzzyDate? CompletedAt = null)
+/// <param name="MediaID">The tracker's anime ID.</param>
+/// <param name="Status">The new status.</param>
+/// <param name="Progress">The new progress.</param>
+/// <param name="Repeat">The new rewatch count.</param>
+/// <param name="StartedAt">The start date to set.</param>
+/// <param name="CompletedAt">The completion date to set.</param>
+/// <param name="Private">AniList only: <c>true</c> makes a new entry private; only ever set on an entry the update creates.</param>
+public sealed record EntryUpdate(int MediaID, ListStatus? Status = null, int? Progress = null, int? Repeat = null, FuzzyDate? StartedAt = null, FuzzyDate? CompletedAt = null, bool? Private = null)
 {
     /// <inheritdoc/>
     public override string ToString()
@@ -87,6 +95,8 @@ public sealed record EntryUpdate(int MediaID, ListStatus? Status = null, int? Pr
             parts.Add($"startedAt={started}");
         if (CompletedAt is { } completed)
             parts.Add($"completedAt={completed}");
+        if (Private is { } isPrivate)
+            parts.Add($"private={(isPrivate ? "true" : "false")}");
         return string.Join(", ", parts);
     }
 }
@@ -173,10 +183,11 @@ public class TrackerAuthException(string message) : TrackerException(message, is
 /// <param name="UndoWindow">How soon after a sent change an unwatch undoes it; zero is off.</param>
 /// <param name="LiveSince">When live sync was turned on; nothing watched before it is sent live.</param>
 /// <param name="ResumePausedDropped">Whether watching more moves a paused or dropped entry back to watching.</param>
-public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches, TimeSpan UndoWindow = default, DateTimeOffset? LiveSince = null, bool ResumePausedDropped = false)
+/// <param name="MakeNewEntriesPrivate">Whether an entry the plugin creates is made private (AniList only).</param>
+public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches, TimeSpan UndoWindow = default, DateTimeOffset? LiveSince = null, bool ResumePausedDropped = false, bool MakeNewEntriesPrivate = false)
 {
     /// <summary>The rule options for this account.</summary>
-    public PlanOptions Options => new(SyncRewatches, ResumePausedDropped);
+    public PlanOptions Options => new(SyncRewatches, ResumePausedDropped, MakeNewEntriesPrivate);
 
     /// <inheritdoc/>
     public override string ToString() => $"TrackerAccount {{ DryRun = {DryRun}, SyncRewatches = {SyncRewatches}, ResumePausedDropped = {ResumePausedDropped}, UndoWindow = {UndoWindow}, LiveSince = {LiveSince} }}";
@@ -187,4 +198,5 @@ public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatche
 /// </summary>
 /// <param name="SyncRewatches">Whether rewatches are synced.</param>
 /// <param name="ResumePausedDropped">Whether watching more moves a paused or dropped entry back to watching; off leaves its status alone.</param>
-public sealed record PlanOptions(bool SyncRewatches = false, bool ResumePausedDropped = false);
+/// <param name="MakeNewEntriesPrivate">Whether an entry the plugin creates is made private (AniList; MyAnimeList has no such flag).</param>
+public sealed record PlanOptions(bool SyncRewatches = false, bool ResumePausedDropped = false, bool MakeNewEntriesPrivate = false);

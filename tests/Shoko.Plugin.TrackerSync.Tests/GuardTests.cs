@@ -118,4 +118,61 @@ public class GuardTests
         Assert.False(patch.Form.ContainsKey("start_date"));
         Assert.Equal("2025-01-02", malFake.Media[5100].StartDate);
     }
+
+    // ---- Only the fields being changed --------------------------------------
+
+    public static TheoryData<EntryUpdate> Updates() =>
+    [
+        new EntryUpdate(7, Progress: 3),
+        new EntryUpdate(7, Status: ListStatus.Current, Progress: 1, StartedAt: Day1),
+        new EntryUpdate(7, Status: ListStatus.Completed, Progress: 12, Repeat: 2, CompletedAt: Day2),
+        new EntryUpdate(7, Status: ListStatus.Repeating, Progress: 1),
+        new EntryUpdate(7, Status: ListStatus.Current, Private: true),
+        new EntryUpdate(7, StartedAt: FuzzyDate.None, CompletedAt: FuzzyDate.None),
+    ];
+
+    [Theory]
+    [MemberData(nameof(Updates))]
+    public void Saves_NeverTouchPrivateHiddenNotesScoreOrCustomLists(EntryUpdate update)
+    {
+        var (query, variables) = AnilistClient.BuildSaveMutation(update);
+        var arguments = query[query.IndexOf("SaveMediaListEntry(", StringComparison.Ordinal)..];
+        arguments = arguments[..arguments.IndexOf(')')];
+        foreach (var field in new[] { "hiddenFromStatusLists", "notes", "score", "customLists", "advancedScores", "priority" })
+            Assert.DoesNotContain(field, arguments, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(update.Private is null, !arguments.Contains("private"));
+
+        var form = MalClient.BuildUpdateForm(update);
+        foreach (var field in new[] { "score", "tags", "comments", "priority", "rewatch_value", "private" })
+            Assert.DoesNotContain(form, f => f.Key == field);
+    }
+
+    [Fact]
+    public void MakeNewEntriesPrivate_OnlyOnCreate()
+    {
+        var whole = MappingTarget.Identity(7);
+        var create = SyncRules.Plan(new TrackerMedia(7, 12, null), whole, Make.Snapshot(1, [1], 1), new PlanOptions(MakeNewEntriesPrivate: true));
+        Assert.True(create!.Private);
+        Assert.Null(SyncRules.Plan(new TrackerMedia(7, 12, null), whole, Make.Snapshot(1, [1], 1), new PlanOptions())!.Private);
+        // An existing entry's flag is never sent, whatever asks for it.
+        Assert.Null(EntryGuard.Apply(Media(ListStatus.Current, 1), new EntryUpdate(7, Progress: 2, Private: true))!.Private);
+    }
+
+    [Fact]
+    public async Task Anilist_NewEntryIsPrivate_WhenTheUserAsks()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 12 };
+        await Make.Sync(client, new FakeMappings(new() { [10] = [MappingTarget.Identity(100)] })).SyncAccountAsync(new TrackerAccount(FakeAnilist.Token, false, false, MakeNewEntriesPrivate: true), "user", Make.Snapshot(10, [1], 1), TestContext.Current.CancellationToken);
+        Assert.True(Assert.Single(fake.Mutations)["variables"]!["private"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task Mal_ReadsWithNsfw()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[1] = new() { Episodes = 1 };
+        await client.GetMediaAsync(FakeMal.Token, 1, TestContext.Current.CancellationToken);
+        Assert.Contains("nsfw=true", fake.Requests[0].Uri.Query);
+    }
 }

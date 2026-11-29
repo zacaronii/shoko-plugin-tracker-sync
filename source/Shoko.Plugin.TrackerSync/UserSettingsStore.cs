@@ -166,7 +166,7 @@ public sealed class MalAccountSource
     public DateTimeOffset? MarkLive(IUser user, DateTimeOffset now) => LiveSinceRecorder.Ensure(_store, user, TrackerIDs.MyAnimeList, now);
 
     private static TrackerAccount Account(string token, TrackerSyncUserConfiguration settings)
-        => new(token, settings.MalDryRun, settings.SyncRewatches, AnilistUserSettings.UndoWindow(settings.MalUndoWindowMinutes), settings.MalLiveSince, settings.ResumePausedDropped);
+        => new(token, settings.MalDryRun, settings.SyncRewatches, AnilistUserSettings.UndoWindow(settings.MalUndoWindowMinutes), settings.MalLiveSince, settings.ResumePausedDropped, settings.MakeNewEntriesPrivate);
 
     private async Task<TrackerSyncUserConfiguration?> RefreshAsync(IUser user, string refreshToken, CancellationToken cancellationToken)
     {

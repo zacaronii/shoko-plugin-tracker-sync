@@ -72,7 +72,8 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
     /// <inheritdoc/>
     public async Task<TrackerMedia?> GetMediaAsync(string token, int mediaID, CancellationToken cancellationToken)
     {
-        var url = $"{ApiUrl}/anime/{mediaID}?fields={Uri.EscapeDataString(MediaFields)}";
+        // nsfw=true so an adult entry is never taken for a missing one.
+        var url = $"{ApiUrl}/anime/{mediaID}?fields={Uri.EscapeDataString(MediaFields)}&nsfw=true";
         var json = await Send(token, HttpMethod.Get, url, null, notFoundIsNull: true, cancellationToken).ConfigureAwait(false);
         if (json is not JsonObject anime)
             return null;
@@ -110,7 +111,9 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
     }
 
     /// <summary>
-    /// The form fields of a list update: only the fields being set, and never a score.
+    /// The form fields of a list update: only the fields being set; never a
+    /// score, tags, comments, priority or rewatch value. MyAnimeList has no
+    /// private flag, so <see cref="EntryUpdate.Private"/> is not sent.
     /// </summary>
     internal static List<KeyValuePair<string, string>> BuildUpdateForm(EntryUpdate update)
     {

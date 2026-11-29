@@ -367,6 +367,13 @@ public abstract class AnilistUserSettings
     public bool ResumePausedDropped { get; set; }
 
     /// <summary>
+    /// Whether an entry the plugin adds is made private on AniList.
+    /// </summary>
+    [Display(Name = "Make new entries private", Description = "AniList: an entry the plugin adds to your list is marked private. Existing entries keep their setting. MyAnimeList has no private flag for list entries, so this does nothing there.")]
+    [DefaultValue(false)]
+    public bool MakeNewEntriesPrivate { get; set; }
+
+    /// <summary>
     /// When AniList sync last went live (enabled, connected, dry run off).
     /// Nothing watched before it is sent. Set by the plugin.
     /// </summary>
@@ -392,7 +399,7 @@ public abstract class AnilistUserSettings
     /// The AniList account these settings describe.
     /// </summary>
     internal TrackerAccount ToAnilistAccount(DateTimeOffset? liveSince)
-        => new(AccessToken!, DryRun, SyncRewatches, UndoWindow(UndoWindowMinutes), liveSince, ResumePausedDropped);
+        => new(AccessToken!, DryRun, SyncRewatches, UndoWindow(UndoWindowMinutes), liveSince, ResumePausedDropped, MakeNewEntriesPrivate);
 
     /// <summary>
     /// The undo window, from minutes kept in the settings.

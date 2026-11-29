@@ -167,7 +167,8 @@ public static class SyncRules
                 Status: status,
                 Progress: progress > 0 ? progress : null,
                 StartedAt: Date(firstWatched),
-                CompletedAt: status is ListStatus.Completed ? Date(lastWatched) : null
+                CompletedAt: status is ListStatus.Completed ? Date(lastWatched) : null,
+                Private: options.MakeNewEntriesPrivate ? true : null
             );
         }
 
@@ -320,6 +321,8 @@ public static class EntryGuard
                 progress = null;
         }
 
+        // Private is only for an entry this update creates; an existing entry's flag is never touched.
+        var isPrivate = entry is null && update.Private is true ? update.Private : null;
         var repeat = update.Repeat is { } r && (entry is null ? r >= 0 : r > entry.Repeat) ? update.Repeat : null;
         var started = update.StartedAt is { IsEmpty: false } && (entry is null || entry.StartedAt.IsEmpty) ? update.StartedAt : null;
         var completed = update.CompletedAt is { IsEmpty: false } && (entry is null || entry.CompletedAt.IsEmpty) ? update.CompletedAt : null;
@@ -327,7 +330,7 @@ public static class EntryGuard
         // A new entry needs a status of its own; an existing one needs something to change.
         if (status is null && progress is null && repeat is null && started is null && completed is null)
             return null;
-        return update with { Status = status, Progress = progress, Repeat = repeat, StartedAt = started, CompletedAt = completed };
+        return update with { Status = status, Progress = progress, Repeat = repeat, StartedAt = started, CompletedAt = completed, Private = isPrivate };
     }
 
     private static bool StatusMayMove(ListStatus? from, bool newEntry, ListStatus to)
