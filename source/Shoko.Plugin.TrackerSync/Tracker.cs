@@ -172,8 +172,19 @@ public class TrackerAuthException(string message) : TrackerException(message, is
 /// <param name="SyncRewatches">Whether rewatches are synced.</param>
 /// <param name="UndoWindow">How soon after a sent change an unwatch undoes it; zero is off.</param>
 /// <param name="LiveSince">When live sync was turned on; nothing watched before it is sent live.</param>
-public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches, TimeSpan UndoWindow = default, DateTimeOffset? LiveSince = null)
+/// <param name="ResumePausedDropped">Whether watching more moves a paused or dropped entry back to watching.</param>
+public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches, TimeSpan UndoWindow = default, DateTimeOffset? LiveSince = null, bool ResumePausedDropped = false)
 {
+    /// <summary>The rule options for this account.</summary>
+    public PlanOptions Options => new(SyncRewatches, ResumePausedDropped);
+
     /// <inheritdoc/>
-    public override string ToString() => $"TrackerAccount {{ DryRun = {DryRun}, SyncRewatches = {SyncRewatches}, UndoWindow = {UndoWindow}, LiveSince = {LiveSince} }}";
+    public override string ToString() => $"TrackerAccount {{ DryRun = {DryRun}, SyncRewatches = {SyncRewatches}, ResumePausedDropped = {ResumePausedDropped}, UndoWindow = {UndoWindow}, LiveSince = {LiveSince} }}";
 }
+
+/// <summary>
+/// A user's choices that change what the rules send.
+/// </summary>
+/// <param name="SyncRewatches">Whether rewatches are synced.</param>
+/// <param name="ResumePausedDropped">Whether watching more moves a paused or dropped entry back to watching; off leaves its status alone.</param>
+public sealed record PlanOptions(bool SyncRewatches = false, bool ResumePausedDropped = false);

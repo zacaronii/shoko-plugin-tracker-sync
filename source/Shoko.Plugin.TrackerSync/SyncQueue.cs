@@ -176,7 +176,7 @@ public sealed class SyncQueue : BackgroundService
         return new TrackerLane(
             sync,
             user => Settings(user) is { IsActive: true },
-            (user, _) => Task.FromResult(Settings(user) is { IsActive: true } s ? new TrackerAccount(s.AccessToken!, s.DryRun, s.SyncRewatches, AnilistUserSettings.UndoWindow(s.UndoWindowMinutes)) : null),
+            (user, _) => Task.FromResult(Settings(user) is { IsActive: true } s ? s.ToAnilistAccount(null) : null),
             MarkLive: MarkLive
         );
     }

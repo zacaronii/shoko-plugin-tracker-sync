@@ -153,11 +153,25 @@ public class StatusTests
         => Assert.Null(SyncRules.Plan(Media(24, ListStatus.Current, 5), Whole, Make.Snapshot(1, [1, 2, 3, 4, 5], 5), false));
 
     [Fact]
-    public void Paused_ProgressUp_IsCurrent()
+    public void Paused_ProgressUp_IsCurrent_WhenResumeIsOn()
     {
-        var update = SyncRules.Plan(Media(24, ListStatus.Paused, 2), Whole, Make.Snapshot(1, [1, 2, 3], 3), false);
+        var update = SyncRules.Plan(Media(24, ListStatus.Paused, 2), Whole, Make.Snapshot(1, [1, 2, 3], 3), new PlanOptions(ResumePausedDropped: true));
         Assert.Equal(ListStatus.Current, update!.Status);
         Assert.Equal(3, update.Progress);
+    }
+
+    [Theory]
+    [InlineData(ListStatus.Paused)]
+    [InlineData(ListStatus.Dropped)]
+    public void PausedOrDropped_StatusIsLeftAlone_ByDefault(ListStatus parked)
+    {
+        var update = SyncRules.Plan(Media(24, parked, 2), Whole, Make.Snapshot(1, [1, 2, 3], 3), false);
+        Assert.Null(update!.Status);
+        Assert.Equal(3, update.Progress);
+        // Not even finishing it changes the status.
+        var finished = SyncRules.Plan(Media(3, parked, 2), Whole, Make.Snapshot(1, [1, 2, 3], 3), false);
+        Assert.Null(finished!.Status);
+        Assert.Null(finished.CompletedAt);
     }
 
     [Fact]

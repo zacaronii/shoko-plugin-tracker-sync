@@ -92,7 +92,7 @@ public sealed class SyncService
     /// <param name="cancellationToken">Stops the sync.</param>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
     public Task<IReadOnlyList<SyncOutcome>> SyncAsync(AnilistUserSettings? settings, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
-        => SyncAccountAsync(settings is { IsActive: true } ? new TrackerAccount(settings.AccessToken!, settings.DryRun, settings.SyncRewatches, AnilistUserSettings.UndoWindow(settings.UndoWindowMinutes), settings.LiveSince) : null, username, snapshot, cancellationToken);
+        => SyncAccountAsync(settings is { IsActive: true } ? settings.ToAnilistAccount(settings.LiveSince) : null, username, snapshot, cancellationToken);
 
     /// <summary>
     /// Works out and sends (or, in a dry run, logs) the tracker update for
@@ -154,7 +154,7 @@ public sealed class SyncService
                 continue;
             }
 
-            var update = SyncRules.Plan(media, target, snapshot, account.SyncRewatches);
+            var update = SyncRules.Plan(media, target, snapshot, account.Options);
             if (update is null)
             {
                 _logger.LogDebug("{Tracker} {MediaID} is up to date for {User} ({Series}).", _client.Name, target.MediaID, username, snapshot.SeriesName);

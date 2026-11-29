@@ -358,6 +358,15 @@ public abstract class AnilistUserSettings
     public bool SyncRewatches { get; set; }
 
     /// <summary>
+    /// Whether watching more episodes moves a paused or dropped entry back to
+    /// watching. Off (the default) leaves its status alone; progress still
+    /// goes up. Applies to both trackers.
+    /// </summary>
+    [Display(Name = "Resume paused/dropped shows when you watch more", Description = "For both trackers. On: watching more of a paused (on hold) or dropped anime moves it back to watching. Off: its status is left alone; progress still goes up.")]
+    [DefaultValue(false)]
+    public bool ResumePausedDropped { get; set; }
+
+    /// <summary>
     /// When AniList sync last went live (enabled, connected, dry run off).
     /// Nothing watched before it is sent. Set by the plugin.
     /// </summary>
@@ -378,6 +387,12 @@ public abstract class AnilistUserSettings
     /// Whether the settings can send anything: enabled and with a token.
     /// </summary>
     internal bool IsActive => Enabled && !string.IsNullOrWhiteSpace(AccessToken);
+
+    /// <summary>
+    /// The AniList account these settings describe.
+    /// </summary>
+    internal TrackerAccount ToAnilistAccount(DateTimeOffset? liveSince)
+        => new(AccessToken!, DryRun, SyncRewatches, UndoWindow(UndoWindowMinutes), liveSince, ResumePausedDropped);
 
     /// <summary>
     /// The undo window, from minutes kept in the settings.

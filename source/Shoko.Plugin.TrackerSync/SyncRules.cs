@@ -124,7 +124,19 @@ public static class SyncRules
     /// <param name="snapshot">What was watched.</param>
     /// <param name="syncRewatches">Whether rewatches are synced.</param>
     public static EntryUpdate? Plan(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, bool syncRewatches)
+        => Plan(media, target, snapshot, new PlanOptions(SyncRewatches: syncRewatches));
+
+    /// <summary>
+    /// The update to send for one target, or <c>null</c> when the tracker is
+    /// already up to date or should be left alone.
+    /// </summary>
+    /// <param name="media">The tracker's anime and the user's entry.</param>
+    /// <param name="target">The target the watch falls in.</param>
+    /// <param name="snapshot">What was watched.</param>
+    /// <param name="options">The user's choices.</param>
+    public static EntryUpdate? Plan(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, PlanOptions options)
     {
+        var syncRewatches = options.SyncRewatches;
         var inTarget = snapshot.Watched.Where(w => target.Contains(w.Key)).ToList();
         var total = media.Episodes is > 0 ? media.Episodes : null;
         // Never past the tracker's episode count (an identity target is open-ended).
@@ -171,12 +183,15 @@ public static class SyncRules
             default:
             {
                 var raised = progress > entry.Progress;
+                var parked = entry.Status is ListStatus.Paused or ListStatus.Dropped;
                 ListStatus? status = null;
-                if (Completes(progress))
+                if (parked && !options.ResumePausedDropped)
+                    status = null; // Left alone: only progress goes up.
+                else if (Completes(progress))
                     status = ListStatus.Completed;
                 else if (entry.Status is null or ListStatus.Planning && inTarget.Count > 0)
                     status = ListStatus.Current;
-                else if (entry.Status is ListStatus.Paused or ListStatus.Dropped && raised)
+                else if (parked && raised)
                     status = ListStatus.Current;
 
                 if (status == entry.Status)

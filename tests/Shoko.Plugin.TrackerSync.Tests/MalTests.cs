@@ -14,7 +14,7 @@ public class MalClientTests
         },
     });
 
-    private static TrackerAccount Account(bool dryRun = false, bool rewatches = false) => new(FakeMal.Token, dryRun, rewatches);
+    private static TrackerAccount Account(bool dryRun = false, bool rewatches = false, bool resume = false) => new(FakeMal.Token, dryRun, rewatches, ResumePausedDropped: resume);
 
     private static Task<IReadOnlyList<SyncOutcome>> Sync(MalClient client, TrackerAccount account, IEnumerable<int> watched, int trigger, bool repeat = false, ListLogger? log = null)
         => Make.Sync(client, Mappings(), logger: log).SyncAccountAsync(account, "user", Make.Snapshot(10, watched, trigger, repeat), TestContext.Current.CancellationToken);
@@ -105,8 +105,12 @@ public class MalClientTests
     {
         var (client, fake) = MalMake.Client();
         fake.Media[5100] = new() { Episodes = 12, Status = "on_hold", Watched = 1 };
-        await Sync(client, Account(), [1, 2], 2);
+        await Sync(client, Account(resume: true), [1, 2], 2);
         Assert.Equal("watching", fake.Media[5100].Status);
+
+        fake.Media[5100] = new() { Episodes = 12, Status = "on_hold", Watched = 2 };
+        await Sync(client, Account(), [1, 2, 3], 3);
+        Assert.Equal(("on_hold", 3), (fake.Media[5100].Status, fake.Media[5100].Watched));
     }
 
     [Fact]
