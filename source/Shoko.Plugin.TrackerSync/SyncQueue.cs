@@ -12,6 +12,7 @@ using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
 using Shoko.Abstractions.Metadata.Services;
 using Shoko.Abstractions.User;
+using Shoko.Abstractions.User.Enums;
 using Shoko.Abstractions.User.Events;
 using Shoko.Abstractions.User.Services;
 
@@ -42,7 +43,8 @@ public sealed record TrackerLane(
 /// The trackers, in the order they are synced.
 /// </summary>
 /// <param name="Lanes">One per tracker.</param>
-public sealed record TrackerLanes(IReadOnlyList<TrackerLane> Lanes);
+/// <param name="State">What is kept between restarts; <c>null</c> keeps it in memory only.</param>
+public sealed record TrackerLanes(IReadOnlyList<TrackerLane> Lanes, PluginStateStore? State = null);
 
 /// <summary>
 /// Listens for Shoko users watching episodes, gathers the events of one
@@ -83,6 +85,8 @@ public sealed class SyncQueue : BackgroundService
 
     private readonly ILogger _logger;
 
+    private readonly PluginStateStore _state;
+
     // UndoEpisodeID: 0 for a watch job of regular episodes (one per series), -1 for one of specials, else the unwatched episode.
     private readonly ConcurrentDictionary<(int UserID, int SeriesID, int UndoEpisodeID), Job> _pending = new();
 
@@ -102,7 +106,7 @@ public sealed class SyncQueue : BackgroundService
         ConfigurationProvider<TrackerSyncConfiguration> configurationProvider,
         TrackerLanes lanes,
         ILogger<SyncQueue> logger
-    ) : this(userData, users, metadata, () => configurationProvider.Load(), lanes.Lanes, TimeProvider.System, logger) { }
+    ) : this(userData, users, metadata, () => configurationProvider.Load(), lanes.Lanes, TimeProvider.System, logger, lanes.State) { }
 
     /// <summary>
     /// A queue with AniList only, read from the user's own settings and the
@@ -126,9 +130,11 @@ public sealed class SyncQueue : BackgroundService
         Func<TrackerSyncConfiguration> config,
         IReadOnlyList<TrackerLane> lanes,
         TimeProvider time,
-        ILogger logger
+        ILogger logger,
+        PluginStateStore? state = null
     )
     {
+        _state = state ?? PluginStateStore.InMemory(logger);
         _userData = userData;
         _users = users;
         _metadata = metadata;
@@ -200,10 +206,11 @@ public sealed class SyncQueue : BackgroundService
     }
 
     /// <inheritdoc/>
-    public override Task StopAsync(CancellationToken cancellationToken)
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _userData.EpisodeUserDataSaved -= OnEpisodeUserDataSaved;
-        return base.StopAsync(cancellationToken);
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        SaveState();
     }
 
     /// <inheritdoc/>
@@ -224,6 +231,11 @@ public sealed class SyncQueue : BackgroundService
     {
         try
         {
+            // What the plugin last saw of the episode tells a rewatch from a re-mark; kept for every user.
+            var rewatch = false;
+            if (ShokoAdapter.ScopeOf(e.Episode) is not null && (e.Reason & (EpisodeUserDataSaveReason.LastPlayedAt | EpisodeUserDataSaveReason.PlaybackCount | EpisodeUserDataSaveReason.Import)) is not 0)
+                rewatch = _state.ObservePlay(e.User.LocalID, e.Episode.LocalID, e.UserData.LastPlayedAt.HasValue, e.UserData.PlaybackCount) && !e.IsImport;
+
             var watch = ShokoAdapter.IsWatchEvent(e);
             if (!watch && !ShokoAdapter.IsUnwatchEvent(e))
                 return;
@@ -244,8 +256,12 @@ public sealed class SyncQueue : BackgroundService
             foreach (var lane in active)
                 MarkLive(lane, e.User, now);
             var due = now + TimeSpan.FromSeconds(Math.Max(0, _config().DebounceSeconds));
-            var job = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, due, 1, null, now);
-            _pending[(job.UserID, job.SeriesID, ShokoAdapter.ScopeOf(e.Episode) is EpisodeScope.Special ? -1 : 0)] = job;
+            var key = (e.User.LocalID, e.Episode.ShokoSeriesID, ShokoAdapter.ScopeOf(e.Episode) is EpisodeScope.Special ? -1 : 0);
+            // Rewatches gathered in the same batch stay known.
+            var repeats = _pending.TryGetValue(key, out var earlier) ? earlier.Repeats ?? [] : ImmutableHashSet<int>.Empty;
+            repeats = rewatch ? repeats.Add(e.Episode.LocalID) : repeats.Remove(e.Episode.LocalID);
+            var job = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, due, 1, null, now, Repeats: repeats);
+            _pending[key] = job;
         }
         catch (Exception ex)
         {
@@ -286,7 +302,14 @@ public sealed class SyncQueue : BackgroundService
                 _logger.LogError(ex, "Sync for user {UserID}, series {SeriesID} failed.", job.UserID, job.SeriesID);
             }
         }
+
+        SaveState();
     }
+
+    /// <summary>
+    /// Writes what is kept between restarts, when it changed.
+    /// </summary>
+    internal void SaveState() => _state.Flush();
 
     /// <summary>
     /// Syncs one job to each of its trackers the user has on.
@@ -302,7 +325,7 @@ public sealed class SyncQueue : BackgroundService
         if (_metadata.GetShokoSeriesByID(job.SeriesID) is not { } series || _metadata.GetShokoEpisodeByID(job.EpisodeID) is not { } episode)
             return [];
 
-        var snapshot = ShokoAdapter.BuildSnapshot(series, episode, user, _userData);
+        var snapshot = ShokoAdapter.BuildSnapshot(series, episode, user, _userData, job.Repeats, (seen, data) => _state.SeedPlay(user.LocalID, seen.LocalID, data.LastPlayedAt.HasValue, data.PlaybackCount));
         // The watch time is when the event came, so a queued or retried watch keeps the time it
         // happened; or the last played time when that is clearly older (an old watch reported
         // again). Shoko saves the time a moment before the event, rounded, hence the margin.
@@ -544,7 +567,8 @@ public sealed class SyncQueue : BackgroundService
     }
 
     // Trackers: the trackers still to sync; null for all. EventAt: when the (latest) event came.
-    internal sealed record Job(int UserID, int SeriesID, int EpisodeID, DateTimeOffset Due, int Attempt, ImmutableHashSet<string>? Trackers, DateTimeOffset EventAt, bool Undo = false);
+    // Repeats: the Shoko episodes whose save in this batch was a rewatch.
+    internal sealed record Job(int UserID, int SeriesID, int EpisodeID, DateTimeOffset Due, int Attempt, ImmutableHashSet<string>? Trackers, DateTimeOffset EventAt, bool Undo = false, ImmutableHashSet<int>? Repeats = null);
 
     private sealed record SentRecord(int UserID, string Tracker, int SeriesID, SentChange Change, DateTimeOffset SentAt, long Sequence, EpisodeScope Scope = EpisodeScope.Regular);
 

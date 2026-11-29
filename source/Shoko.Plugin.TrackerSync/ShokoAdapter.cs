@@ -107,8 +107,16 @@ public static class ShokoAdapter
     /// What the user has watched of a series, with the episode that started
     /// the sync.
     /// </summary>
-    public static SeriesSnapshot BuildSnapshot(IShokoSeries series, IShokoEpisode trigger, IUser user, IUserDataService userData)
+    /// <param name="series">The series.</param>
+    /// <param name="trigger">The episode whose watch started the sync.</param>
+    /// <param name="user">The user.</param>
+    /// <param name="userData">Shoko's user data.</param>
+    /// <param name="rewatchedEpisodeIDs">The Shoko episodes whose save in this sync was a rewatch (<see cref="PluginStateStore.ObservePlay"/>); a play count alone never makes one.</param>
+    /// <param name="seen">Told each episode's user data as it is read.</param>
+    public static SeriesSnapshot BuildSnapshot(IShokoSeries series, IShokoEpisode trigger, IUser user, IUserDataService userData, IReadOnlySet<int>? rewatchedEpisodeIDs = null, Action<IShokoEpisode, IEpisodeUserData>? seen = null)
     {
+        rewatchedEpisodeIDs ??= new HashSet<int>();
+        var rewatched = new HashSet<int>();
         var scope = ScopeOf(trigger) ?? EpisodeScope.Regular;
         var watched = new Dictionary<int, DateTime?>();
         foreach (var episode in series.Episodes)
@@ -116,8 +124,13 @@ public static class ShokoAdapter
             if (ScopeOf(episode) != scope)
                 continue;
             var data = userData.GetEpisodeUserData(episode, user);
+            seen?.Invoke(episode, data);
             if (data.LastPlayedAt.HasValue)
+            {
                 watched[episode.EpisodeNumber] = data.LastPlayedAt;
+                if (rewatchedEpisodeIDs.Contains(episode.LocalID))
+                    rewatched.Add(episode.EpisodeNumber);
+            }
         }
 
         var triggerData = userData.GetEpisodeUserData(trigger, user);
@@ -127,9 +140,9 @@ public static class ShokoAdapter
             GetLinkedAnilistIDs(series),
             watched,
             trigger.EpisodeNumber,
-            triggerData.PlaybackCount > 1,
+            triggerData.LastPlayedAt.HasValue && rewatchedEpisodeIDs.Contains(trigger.LocalID),
             ToUtc(triggerData.LastPlayedAt),
             scope
-        );
+        ) { Rewatched = rewatched };
     }
 }

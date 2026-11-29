@@ -103,6 +103,12 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             );
         });
 
+        serviceCollection.AddSingleton(provider =>
+        {
+            var paths = provider.GetRequiredService<PluginPaths<Plugin>>();
+            return new PluginStateStore(paths.GetDatabaseFile("tracker-sync-state.json"), provider.GetRequiredService<ILogger<PluginStateStore>>());
+        });
+
         serviceCollection.AddSingleton<IMappingSource>(provider =>
         {
             var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
@@ -127,7 +133,7 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             return new TrackerLanes([
                 SyncQueue.AnilistLane(anilist, store, () => config.Load(), provider.GetRequiredService<ILogger<SyncQueue>>()),
                 SyncQueue.MalLane(mal, malAccounts),
-            ]);
+            ], provider.GetRequiredService<PluginStateStore>());
         });
 
         serviceCollection.AddHostedService<SyncQueue>();

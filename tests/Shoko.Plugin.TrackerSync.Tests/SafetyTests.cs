@@ -232,6 +232,46 @@ public class SafetyTests
         Assert.Null(w.Mal.Media[5100].Status);
     }
 
+    // ---- Rewatch detection -------------------------------------------------
+
+    [Fact]
+    public async Task MarkUnmarkMark_OnACompletedEntry_IsNoRewatch()
+    {
+        var w = Setup(c => { c.SyncRewatches = true; c.UndoWindowMinutes = 0; c.MalUndoWindowMinutes = 0; });
+        (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress) = ("COMPLETED", 3);
+        (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched) = ("completed", 3);
+        Watch(w, 11);
+        Unwatch(w, 11);
+        Watch(w, 11);
+        await Process(w);
+
+        Assert.Equal(0, Sends(w));
+        Assert.Equal("COMPLETED", w.Anilist.Media[100].Status);
+        Assert.False(w.Mal.Media[5100].Rewatching);
+    }
+
+    [Fact]
+    public async Task RealRewatchOfEpisode1_StartsTheRewatch()
+    {
+        var w = Setup(c => c.SyncRewatches = true);
+        (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress) = ("COMPLETED", 3);
+        (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched) = ("completed", 3);
+        foreach (var id in new[] { 11, 12, 13 })
+            w.Shoko.Watch(id);
+        await Process(w);
+        // The plugin has seen episode 1 watched (here: through a sync of the series that sent nothing).
+        Watch(w, 12);
+        await Process(w);
+        Assert.Equal(0, Sends(w));
+
+        w.Clock.Now += TimeSpan.FromDays(30);
+        Watch(w, 11);
+        await Process(w);
+
+        Assert.Equal(("REPEATING", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.True(w.Mal.Media[5100].Rewatching);
+    }
+
     // ---- Undo -------------------------------------------------------------
 
     [Fact]

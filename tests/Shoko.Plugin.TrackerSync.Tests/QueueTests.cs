@@ -220,12 +220,15 @@ public class AdapterTests
     }
 
     [Fact]
-    public void Snapshot_RepeatWatch()
+    public void Snapshot_RepeatWatch_ComesFromTheObservedRewatches_NotThePlayCount()
     {
         var shoko = new FakeShoko();
         shoko.Watch(11);
         shoko.Watch(11);
-        Assert.True(ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[11].Object, shoko.User.Object, shoko.UserData.Object).TriggerIsRepeat);
+        Assert.False(ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[11].Object, shoko.User.Object, shoko.UserData.Object).TriggerIsRepeat);
+        var snapshot = ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[11].Object, shoko.User.Object, shoko.UserData.Object, new HashSet<int> { 11 });
+        Assert.True(snapshot.TriggerIsRepeat);
+        Assert.Equal([1], snapshot.Rewatched);
     }
 
     [Fact]
@@ -257,6 +260,69 @@ public class AdapterTests
         link.Setup(l => l.ProviderID).Returns(new MetadataGuid(parsed, MetadataEntityType.Series, id));
         link.Setup(l => l.Ordering).Returns(ordering);
         return link.Object;
+    }
+}
+
+public class RewatchDetectionTests
+{
+    private static readonly PluginStateStore State = PluginStateStore.InMemory(NullLogger.Instance);
+
+    [Fact]
+    public void MarkUnmarkMark_IsNotARewatch()
+    {
+        var state = PluginStateStore.InMemory(NullLogger.Instance);
+        Assert.False(state.ObservePlay(1, 11, watched: true, playbackCount: 1));
+        Assert.False(state.ObservePlay(1, 11, watched: false, playbackCount: 1));
+        // Shoko's unwatch kept the count; marking again raises it to 2.
+        Assert.False(state.ObservePlay(1, 11, watched: true, playbackCount: 2));
+    }
+
+    [Fact]
+    public void WatchedThenPlayedAgain_IsARewatch()
+    {
+        var state = PluginStateStore.InMemory(NullLogger.Instance);
+        Assert.False(state.ObservePlay(1, 11, watched: true, playbackCount: 1));
+        Assert.True(state.ObservePlay(1, 11, watched: true, playbackCount: 2));
+        // The same play reported again is not another one.
+        Assert.False(state.ObservePlay(1, 11, watched: true, playbackCount: 2));
+        // Per user.
+        Assert.False(State.ObservePlay(2, 11, watched: true, playbackCount: 5));
+    }
+
+    [Fact]
+    public void NeverSeenBefore_IsNotARewatch_ButASeededEpisodeCanBe()
+    {
+        var state = PluginStateStore.InMemory(NullLogger.Instance);
+        Assert.False(state.ObservePlay(1, 11, watched: true, playbackCount: 3));
+        state.SeedPlay(1, 12, watched: true, playbackCount: 1);
+        Assert.True(state.ObservePlay(1, 12, watched: true, playbackCount: 2));
+        state.SeedPlay(1, 13, watched: false, playbackCount: 1);
+        Assert.False(state.ObservePlay(1, 13, watched: true, playbackCount: 2));
+    }
+
+    [Fact]
+    public void State_SurvivesARestart()
+    {
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "state.json");
+            var first = new PluginStateStore(file, NullLogger.Instance);
+            first.ObservePlay(1, 11, watched: true, playbackCount: 1);
+            first.Flush();
+            Assert.Single(Directory.GetFiles(folder.FullName));
+
+            var again = new PluginStateStore(file, NullLogger.Instance);
+            Assert.True(again.ObservePlay(1, 11, watched: true, playbackCount: 2));
+
+            // A broken file starts empty instead of failing.
+            File.WriteAllText(file, "{ not json");
+            Assert.False(new PluginStateStore(file, NullLogger.Instance).ObservePlay(1, 11, watched: true, playbackCount: 3));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
     }
 }
 

@@ -13,7 +13,7 @@ namespace Shoko.Plugin.TrackerSync;
 /// <param name="LinkedMediaIDs">The tracker IDs Shoko links the series to (AniList links), best first; empty when there are none.</param>
 /// <param name="Watched">The watched regular (AniDB type Episode) episode numbers and when each was last played.</param>
 /// <param name="TriggerEpisodeNumber">The regular episode whose watch started the sync.</param>
-/// <param name="TriggerIsRepeat">Whether that episode had been watched before (played more than once).</param>
+/// <param name="TriggerIsRepeat">Whether that episode's watch was a rewatch: see <see cref="PluginStateStore.ObservePlay"/>.</param>
 /// <param name="WatchedAt">When the triggering watch happened (UTC), compared with a tracker's "live since"; <c>null</c> when unknown.</param>
 /// <param name="Scope">Whether the trigger (and <paramref name="Watched"/>) are regular episodes or specials.</param>
 public sealed record SeriesSnapshot(
@@ -25,7 +25,15 @@ public sealed record SeriesSnapshot(
     bool TriggerIsRepeat,
     DateTimeOffset? WatchedAt = null,
     EpisodeScope Scope = EpisodeScope.Regular
-);
+)
+{
+    /// <summary>
+    /// The episode numbers (of <see cref="Scope"/>) whose watch in this sync
+    /// was a rewatch; the trigger is among them when
+    /// <see cref="TriggerIsRepeat"/>.
+    /// </summary>
+    public IReadOnlySet<int> Rewatched { get; init; } = TriggerIsRepeat ? new HashSet<int> { TriggerEpisodeNumber } : new HashSet<int>();
+}
 
 /// <summary>
 /// The rules that turn what was watched in Shoko into a tracker update (AniList terms).
