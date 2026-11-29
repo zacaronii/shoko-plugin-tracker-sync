@@ -189,8 +189,8 @@ public sealed class SyncService
 
     /// <summary>
     /// Undoes a change the plugin sent: deletes the entry when the change
-    /// created it, else puts its status, progress and rewatch count back to
-    /// what they were before. Only when the entry still shows what the
+    /// created it, else puts its status, progress, rewatch count and dates
+    /// back to what they were before (clearing a date that was empty). Only when the entry still shows what the
     /// plugin last set, so an edit made on the tracker since is never
     /// overwritten. This is the one place progress is lowered.
     /// </summary>
@@ -240,15 +240,20 @@ public sealed class SyncService
     }
 
     /// <summary>
-    /// The update that puts an entry's status, progress and rewatch count
-    /// back; <c>null</c> when they already match.
+    /// The update that puts an entry's status, progress, rewatch count and
+    /// dates back; a date that was empty before is cleared
+    /// (<see cref="FuzzyDate.None"/>). <c>null</c> when they already match.
     /// </summary>
     internal static EntryUpdate? RestoreUpdate(TrackerEntry prior, TrackerEntry current, int mediaID)
     {
         ListStatus? status = prior.Status is { } s && s != current.Status ? s : null;
         int? progress = prior.Progress != current.Progress ? prior.Progress : null;
         int? repeat = prior.Repeat != current.Repeat ? prior.Repeat : null;
-        return status is null && progress is null && repeat is null ? null : new EntryUpdate(mediaID, Status: status, Progress: progress, Repeat: repeat);
+        var started = prior.StartedAt != current.StartedAt ? prior.StartedAt : null;
+        var completed = prior.CompletedAt != current.CompletedAt ? prior.CompletedAt : null;
+        return status is null && progress is null && repeat is null && started is null && completed is null
+            ? null
+            : new EntryUpdate(mediaID, Status: status, Progress: progress, Repeat: repeat, StartedAt: started, CompletedAt: completed);
     }
 
     private static SentChange Change(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, EntryUpdate update, bool dryRun)

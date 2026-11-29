@@ -139,10 +139,11 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
             Add("num_watched_episodes", progress.ToString(CultureInfo.InvariantCulture));
         if (update.Repeat is { } repeat)
             Add("num_times_rewatched", repeat.ToString(CultureInfo.InvariantCulture));
-        if (update.StartedAt is { IsEmpty: false } started && DateText(started) is { } start)
-            Add("start_date", start);
-        if (update.CompletedAt is { IsEmpty: false } completed && DateText(completed) is { } finish)
-            Add("finish_date", finish);
+        // An empty date clears it with an empty value: only the undo sends one.
+        if (update.StartedAt is { } started)
+            Add("start_date", DateText(started) ?? string.Empty);
+        if (update.CompletedAt is { } completed)
+            Add("finish_date", DateText(completed) ?? string.Empty);
         return form;
     }
 

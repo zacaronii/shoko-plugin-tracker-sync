@@ -308,6 +308,10 @@ public class SafetyTests
         Assert.Equal(2, w.Anilist.Media[100].Progress);
         Assert.Equal(2, w.Mal.Media[5100].Watched);
 
+        // The change filled in the empty start dates.
+        Assert.False(w.Anilist.Media[100].StartedAt.IsEmpty);
+        Assert.NotNull(w.Mal.Media[5100].StartDate);
+
         w.Clock.Now += TimeSpan.FromMinutes(9);
         Unwatch(w, 12);
         await Process(w);
@@ -315,6 +319,34 @@ public class SafetyTests
         Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
         Assert.Equal(("watching", 1), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
         Assert.Empty(w.Mal.Deletes);
+        // ...and the undo cleared them again.
+        Assert.True(w.Anilist.Media[100].StartedAt.IsEmpty);
+        Assert.Null(w.Mal.Media[5100].StartDate);
+        Assert.Equal("", w.Mal.Patches[^1].Form["start_date"]);
+    }
+
+    [Fact]
+    public async Task Undo_PutsBackTheDatesThereWere()
+    {
+        var w = Setup(_ => { });
+        (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress) = ("CURRENT", 2);
+        (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched) = ("watching", 2);
+        w.Anilist.Media[100].StartedAt = new FuzzyDate(2024, 5, 6);
+        w.Mal.Media[5100].StartDate = "2024-05-06";
+        w.Shoko.Watch(11);
+        w.Shoko.Watch(12);
+
+        Watch(w, 13);
+        await Process(w);
+        Assert.False(w.Anilist.Media[100].CompletedAt.IsEmpty);
+        Assert.NotNull(w.Mal.Media[5100].FinishDate);
+
+        Unwatch(w, 13);
+        await Process(w);
+        Assert.Equal(new FuzzyDate(2024, 5, 6), w.Anilist.Media[100].StartedAt);
+        Assert.True(w.Anilist.Media[100].CompletedAt.IsEmpty);
+        Assert.Equal("2024-05-06", w.Mal.Media[5100].StartDate);
+        Assert.Null(w.Mal.Media[5100].FinishDate);
     }
 
     [Fact]

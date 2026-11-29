@@ -194,14 +194,15 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
             variables["private"] = isPrivate;
         }
 
-        if (update.StartedAt is { IsEmpty: false } started)
+        // An empty date clears it (all parts null): only the undo sends one.
+        if (update.StartedAt is { } started)
         {
             declarations.Add("$startedAt: FuzzyDateInput");
             arguments.Add("startedAt: $startedAt");
             variables["startedAt"] = DateNode(started);
         }
 
-        if (update.CompletedAt is { IsEmpty: false } completed)
+        if (update.CompletedAt is { } completed)
         {
             declarations.Add("$completedAt: FuzzyDateInput");
             arguments.Add("completedAt: $completedAt");
