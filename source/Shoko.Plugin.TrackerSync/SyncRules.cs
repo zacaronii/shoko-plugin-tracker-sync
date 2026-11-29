@@ -14,13 +14,15 @@ namespace Shoko.Plugin.TrackerSync;
 /// <param name="Watched">The watched regular (AniDB type Episode) episode numbers and when each was last played.</param>
 /// <param name="TriggerEpisodeNumber">The regular episode whose watch started the sync.</param>
 /// <param name="TriggerIsRepeat">Whether that episode had been watched before (played more than once).</param>
+/// <param name="WatchedAt">When the triggering watch happened (UTC), compared with a tracker's "live since"; <c>null</c> when unknown.</param>
 public sealed record SeriesSnapshot(
     string SeriesName,
     int AnidbAnimeID,
     IReadOnlyList<int> LinkedMediaIDs,
     IReadOnlyDictionary<int, DateTime?> Watched,
     int TriggerEpisodeNumber,
-    bool TriggerIsRepeat
+    bool TriggerIsRepeat,
+    DateTimeOffset? WatchedAt = null
 );
 
 /// <summary>

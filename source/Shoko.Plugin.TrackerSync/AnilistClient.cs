@@ -57,6 +57,7 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
             id
             episodes
             mediaListEntry {
+              id
               status
               progress
               repeat
@@ -132,7 +133,8 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                 e["progress"]?.GetValue<int?>() ?? 0,
                 e["repeat"]?.GetValue<int?>() ?? 0,
                 ParseDate(e["startedAt"]),
-                ParseDate(e["completedAt"]))
+                ParseDate(e["completedAt"]),
+                e["id"]?.GetValue<int?>())
             : null;
         return new TrackerMedia(media["id"]?.GetValue<int>() ?? mediaID, media["episodes"]?.GetValue<int?>(), entry);
     }
@@ -142,6 +144,16 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
     {
         var (query, variables) = BuildSaveMutation(update);
         await Send(token, query, variables, notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal const string DeleteMutation = "mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }";
+
+    /// <inheritdoc/>
+    public async Task DeleteEntryAsync(string token, TrackerMedia media, CancellationToken cancellationToken)
+    {
+        if (media.Entry?.ID is not { } id)
+            throw new TrackerException($"AniList gave no list entry ID for anime {media.ID}, so the entry cannot be deleted.", isTransient: false);
+        await Send(token, DeleteMutation, new JsonObject { ["id"] = id }, notFoundIsNull: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -46,7 +46,17 @@ public sealed record FuzzyDate(int? Year, int? Month, int? Day)
 /// <summary>
 /// The token owner's list entry for an anime on a tracker.
 /// </summary>
-public sealed record TrackerEntry(ListStatus? Status, int Progress, int Repeat, FuzzyDate StartedAt, FuzzyDate CompletedAt);
+/// <param name="Status">The list status; <c>null</c> when the tracker sent one the plugin does not know.</param>
+/// <param name="Progress">Episodes watched.</param>
+/// <param name="Repeat">Times rewatched.</param>
+/// <param name="StartedAt">The start date.</param>
+/// <param name="CompletedAt">The completion date.</param>
+/// <param name="ID">The list entry's own ID, where the tracker has one (AniList); deleting the entry needs it.</param>
+public sealed record TrackerEntry(ListStatus? Status, int Progress, int Repeat, FuzzyDate StartedAt, FuzzyDate CompletedAt, int? ID = null)
+{
+    /// <summary>The status and progress, for the log.</summary>
+    public string Describe() => $"{(Status is { } s ? s.ToString().ToUpperInvariant() : "no status")} at {Progress}";
+}
 
 /// <summary>
 /// An anime on a tracker, with its episode count and the token owner's entry, if any.
@@ -120,6 +130,16 @@ public interface ITrackerService
     /// </summary>
     /// <exception cref="TrackerException">The request failed.</exception>
     Task SaveEntryAsync(string token, EntryUpdate update, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes the token owner's entry for an anime. Only the undo of an
+    /// entry the plugin itself created does this.
+    /// </summary>
+    /// <param name="token">The access token.</param>
+    /// <param name="media">The anime, as just read, with its entry.</param>
+    /// <param name="cancellationToken">Stops the request.</param>
+    /// <exception cref="TrackerException">The request failed.</exception>
+    Task DeleteEntryAsync(string token, TrackerMedia media, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -146,8 +166,10 @@ public class TrackerAuthException(string message) : TrackerException(message, is
 /// <param name="Token">The access token. Never logged.</param>
 /// <param name="DryRun">Read and log, but send nothing.</param>
 /// <param name="SyncRewatches">Whether rewatches are synced.</param>
-public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches)
+/// <param name="UndoWindow">How soon after a sent change an unwatch undoes it; zero is off.</param>
+/// <param name="LiveSince">When live sync was turned on; nothing watched before it is sent live.</param>
+public sealed record TrackerAccount(string Token, bool DryRun, bool SyncRewatches, TimeSpan UndoWindow = default, DateTimeOffset? LiveSince = null)
 {
     /// <inheritdoc/>
-    public override string ToString() => $"TrackerAccount {{ DryRun = {DryRun}, SyncRewatches = {SyncRewatches} }}";
+    public override string ToString() => $"TrackerAccount {{ DryRun = {DryRun}, SyncRewatches = {SyncRewatches}, UndoWindow = {UndoWindow}, LiveSince = {LiveSince} }}";
 }

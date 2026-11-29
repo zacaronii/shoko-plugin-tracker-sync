@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Net;
+using Shoko.Abstractions.User.Enums;
+
+namespace Shoko.Plugin.TrackerSync.Tests;
+
+/// <summary>
+/// The two safety nets: going live never sends the past, and an unwatch soon
+/// after a sent watch undoes it. Both trackers, through the queue, against
+/// the fake AniList and MyAnimeList.
+/// </summary>
+public class SafetyTests
+{
+    private sealed record World(SyncQueue Queue, ConnectService Connect, FakeAnilist Anilist, FakeMal Mal, FakeShoko Shoko, MemoryStore Store, ManualClock Clock, ListLogger Log)
+    {
+        public Shoko.Abstractions.User.IUser User => Shoko.User.Object;
+
+        public TrackerSyncUserConfiguration Settings => Store.Get(1);
+    }
+
+    private static World Setup(Action<TrackerSyncUserConfiguration> settings, int debounceSeconds = 0)
+    {
+        var config = MalMake.Config();
+        config.DebounceSeconds = debounceSeconds;
+        var shoko = new FakeShoko();
+        var clock = new ManualClock();
+        shoko.Clock = clock;
+        var log = new ListLogger();
+        var (anilist, anilistFake) = Make.Client();
+        var (mal, malFake) = MalMake.Client(clock);
+        anilistFake.Media[100] = new() { Episodes = 3 };
+        malFake.Media[5100] = new() { Episodes = 3 };
+        var mappings = new ProviderMappings(new()
+        {
+            [TrackerIDs.Anilist] = new() { [10] = [MappingTarget.Identity(100)] },
+            [TrackerIDs.MyAnimeList] = new() { [10] = [MappingTarget.Identity(5100)] },
+        });
+        var store = new MemoryStore();
+        var own = new TrackerSyncUserConfiguration
+        {
+            Enabled = true, DryRun = false, AccessToken = FakeAnilist.Token,
+            MalEnabled = true, MalDryRun = false, MalAccessToken = FakeMal.Token, MalRefreshToken = FakeMal.RefreshToken, MalTokenExpiresAt = clock.Now + TimeSpan.FromDays(20),
+        };
+        settings(own);
+        store.Data[1] = own;
+        var lanes = new[]
+        {
+            SyncQueue.AnilistLane(Make.Sync(anilist, mappings, config, log), store, () => config, log),
+            SyncQueue.MalLane(Make.Sync(mal, mappings, config, log), new MalAccountSource(mal, store, () => config, clock, log)),
+        };
+        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, lanes, clock, log);
+        var connect = new ConnectService([anilist, mal], () => config, store, id => id == 1 ? shoko.User.Object : null, clock, log);
+        return new(queue, connect, anilistFake, malFake, shoko, store, clock, log);
+    }
+
+    private static TrackerSyncUserConfiguration Dry(TrackerSyncUserConfiguration c)
+    {
+        c.DryRun = true;
+        c.MalDryRun = true;
+        return c;
+    }
+
+    private static void GoLive(World w)
+    {
+        w.Connect.SetSwitches(w.User, TrackerIDs.Anilist, enabled: true, dryRun: false);
+        w.Connect.SetSwitches(w.User, TrackerIDs.MyAnimeList, enabled: true, dryRun: false);
+    }
+
+    private static Task Process(World w) => w.Queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+
+    private static void Watch(World w, int episode)
+    {
+        w.Shoko.Watch(episode);
+        w.Queue.OnEpisodeUserDataSaved(null, w.Shoko.Saved(episode));
+    }
+
+    private static void Unwatch(World w, int episode)
+    {
+        w.Shoko.Unwatch(episode);
+        w.Queue.OnEpisodeUserDataSaved(null, w.Shoko.Saved(episode, EpisodeUserDataSaveReason.LastPlayedAt));
+    }
+
+    private static int Sends(World w) => w.Anilist.Mutations.Count + w.Mal.Patches.Count + w.Mal.Deletes.Count;
+
+    // ---- Live since -------------------------------------------------------
+
+    [Fact]
+    public void GoingLive_RecordsLiveSince_LeavingClearsIt()
+    {
+        var w = Setup(c => Dry(c));
+        Assert.Null(w.Settings.LiveSince);
+
+        w.Connect.SetSwitches(w.User, TrackerIDs.Anilist, enabled: true, dryRun: false);
+        var first = w.Clock.Now;
+        Assert.Equal(first, w.Settings.LiveSince);
+        Assert.Null(w.Settings.MalLiveSince);
+
+        // Staying live (for example changing the undo window) keeps the time.
+        w.Clock.Now += TimeSpan.FromHours(1);
+        w.Connect.SetSwitches(w.User, TrackerIDs.Anilist, enabled: true, dryRun: false, undoWindowMinutes: 30);
+        Assert.Equal(first, w.Settings.LiveSince);
+        Assert.Equal(30, w.Settings.UndoWindowMinutes);
+
+        w.Connect.SetSwitches(w.User, TrackerIDs.Anilist, enabled: true, dryRun: true);
+        Assert.Null(w.Settings.LiveSince);
+
+        w.Clock.Now += TimeSpan.FromHours(1);
+        w.Connect.SetSwitches(w.User, TrackerIDs.Anilist, enabled: true, dryRun: false);
+        Assert.Equal(w.Clock.Now, w.Settings.LiveSince);
+
+        var anilist = w.Connect.GetConnections(w.User).Single(c => c.Tracker == TrackerIDs.Anilist);
+        Assert.Equal(w.Clock.Now, anilist.LiveSince);
+        Assert.Equal(30, anilist.UndoWindowMinutes);
+        Assert.Equal(TrackerSyncUserConfiguration.DefaultUndoWindowMinutes, w.Connect.GetConnections(w.User).Single(c => c.Tracker == TrackerIDs.MyAnimeList).UndoWindowMinutes);
+    }
+
+    [Fact]
+    public void UndoWindow_OnlyTheChoices()
+    {
+        var w = Setup(_ => { });
+        Assert.Throws<ConnectException>(() => w.Connect.SetSwitches(w.User, TrackerIDs.MyAnimeList, true, false, undoWindowMinutes: 7));
+        w.Connect.SetSwitches(w.User, TrackerIDs.MyAnimeList, true, false, undoWindowMinutes: 0);
+        Assert.Equal(0, w.Settings.MalUndoWindowMinutes);
+        Assert.Equal(TrackerSyncUserConfiguration.DefaultUndoWindowMinutes, w.Settings.UndoWindowMinutes);
+    }
+
+    [Fact]
+    public async Task QueuedAtTheSwitch_IsDropped()
+    {
+        var w = Setup(c => Dry(c), debounceSeconds: 15);
+        Watch(w, 11);
+        Assert.Equal(1, w.Queue.PendingCount);
+
+        // Dry run goes off while the watch is still gathering.
+        w.Clock.Now += TimeSpan.FromSeconds(5);
+        GoLive(w);
+        w.Clock.Now += TimeSpan.FromSeconds(15);
+        await Process(w);
+
+        Assert.Equal(0, w.Queue.PendingCount);
+        Assert.Equal(0, Sends(w));
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Null(w.Mal.Media[5100].Status);
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("from before live sync was turned on")));
+    }
+
+    [Fact]
+    public async Task RetryAcrossTheSwitch_IsDropped()
+    {
+        var w = Setup(c => Dry(c));
+        for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+            w.Anilist.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.BadGateway));
+        Watch(w, 11);
+        await Process(w);
+        Assert.Equal(1, w.Queue.PendingCount);
+
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        GoLive(w);
+        w.Clock.Now += SyncQueue.RetryDelay;
+        await Process(w);
+
+        Assert.Equal(0, w.Queue.PendingCount);
+        Assert.Empty(w.Anilist.Mutations);
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Contains(w.Log.Lines, l => l.Contains("AniList") && l.Contains("from before live sync was turned on"));
+    }
+
+    [Fact]
+    public async Task AfterTheSwitch_IsSent()
+    {
+        var w = Setup(c => Dry(c));
+        GoLive(w);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Watch(w, 11);
+        await Process(w);
+
+        Assert.Equal(1, w.Anilist.Media[100].Progress);
+        Assert.Equal("CURRENT", w.Anilist.Media[100].Status);
+        Assert.Equal(1, w.Mal.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task LiveWithNothingRecorded_RecordsAtTheWatch_AndSends()
+    {
+        // Live before this version, or switched by the API: the first watch records the time and is sent.
+        var w = Setup(_ => { }, debounceSeconds: 15);
+        Watch(w, 11);
+        Assert.Equal(w.Clock.Now, w.Settings.LiveSince);
+        Assert.Equal(w.Clock.Now, w.Settings.MalLiveSince);
+
+        w.Clock.Now += TimeSpan.FromSeconds(16);
+        await Process(w);
+        Assert.Equal(1, w.Anilist.Media[100].Progress);
+        Assert.Equal(1, w.Mal.Media[5100].Watched);
+    }
+
+    [Fact]
+    public async Task OldWatchReportedAgainAfterTheSwitch_IsDropped()
+    {
+        var w = Setup(c => Dry(c));
+        w.Shoko.Watch(11);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        GoLive(w);
+        w.Clock.Now += TimeSpan.FromHours(2);
+        // A player reports the same old play again (its last played time is from before the switch).
+        w.Queue.OnEpisodeUserDataSaved(null, w.Shoko.Saved(11, EpisodeUserDataSaveReason.PlaybackCount));
+        await Process(w);
+        Assert.Equal(0, Sends(w));
+    }
+
+    [Fact]
+    public async Task OwnersCase_DryWatch_Unwatch_GoLive_SendsNothing()
+    {
+        var w = Setup(c => Dry(c));
+        Watch(w, 11);
+        await Process(w);
+        Assert.Contains(w.Log.Lines, l => l.Contains("Dry run") && l.Contains("would send AniList update"));
+
+        // Shoko's unwatch keeps the play count; it used to read as a watch.
+        w.Clock.Now += TimeSpan.FromMinutes(2);
+        Unwatch(w, 11);
+        await Process(w);
+        GoLive(w);
+
+        // Anything that touches the episode afterwards (another unwatch, a player's report) sends nothing.
+        w.Clock.Now += TimeSpan.FromMinutes(30);
+        w.Queue.OnEpisodeUserDataSaved(null, w.Shoko.Saved(11, EpisodeUserDataSaveReason.LastPlayedAt));
+        await Process(w);
+
+        Assert.Equal(0, Sends(w));
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Null(w.Mal.Media[5100].Status);
+    }
+
+    // ---- Undo -------------------------------------------------------------
+
+    [Fact]
+    public async Task Created_ThenUnwatchedInTheWindow_IsDeleted()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        Assert.Equal("CURRENT", w.Anilist.Media[100].Status);
+        Assert.Equal("watching", w.Mal.Media[5100].Status);
+
+        w.Clock.Now += TimeSpan.FromMinutes(3);
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Contains(w.Anilist.Mutations, m => m["query"]!.GetValue<string>().Contains("DeleteMediaListEntry"));
+        Assert.Null(w.Mal.Media[5100].Status);
+        Assert.Single(w.Mal.Deletes);
+        Assert.Equal(0, w.Queue.SentCount);
+    }
+
+    [Fact]
+    public async Task ExistingEntryAdvanced_ThenUnwatched_IsRestored()
+    {
+        var w = Setup(_ => { });
+        (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress) = ("CURRENT", 1);
+        (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched) = ("watching", 1);
+        w.Shoko.Watch(11);
+        w.Clock.Now += TimeSpan.FromDays(1);
+
+        Watch(w, 12);
+        await Process(w);
+        Assert.Equal(2, w.Anilist.Media[100].Progress);
+        Assert.Equal(2, w.Mal.Media[5100].Watched);
+
+        w.Clock.Now += TimeSpan.FromMinutes(9);
+        Unwatch(w, 12);
+        await Process(w);
+
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("watching", 1), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+        Assert.Empty(w.Mal.Deletes);
+    }
+
+    [Fact]
+    public async Task CompletedByTheWatch_ThenUnwatched_GoesBackToWatching()
+    {
+        var w = Setup(_ => { });
+        (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress) = ("CURRENT", 2);
+        w.Mal.Media[5100].Status = "watching";
+        w.Mal.Media[5100].Watched = 2;
+        w.Shoko.Watch(11);
+        w.Shoko.Watch(12);
+
+        Watch(w, 13);
+        await Process(w);
+        Assert.Equal(("COMPLETED", 3), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal("completed", w.Mal.Media[5100].Status);
+
+        Unwatch(w, 13);
+        await Process(w);
+        Assert.Equal(("CURRENT", 2), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("watching", 2), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+    }
+
+    [Fact]
+    public async Task OutsideTheWindow_NothingChanges()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        var sends = Sends(w);
+
+        w.Clock.Now += TimeSpan.FromMinutes(11);
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(sends, Sends(w));
+        Assert.Equal("CURRENT", w.Anilist.Media[100].Status);
+        Assert.Equal("watching", w.Mal.Media[5100].Status);
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("outside the 10-minute undo window")));
+    }
+
+    [Fact]
+    public async Task WindowOff_NothingChanges()
+    {
+        var w = Setup(c => { c.UndoWindowMinutes = 0; c.MalUndoWindowMinutes = 0; });
+        Watch(w, 11);
+        await Process(w);
+        var sends = Sends(w);
+
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(sends, Sends(w));
+        Assert.Equal("CURRENT", w.Anilist.Media[100].Status);
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("undo window is off")));
+    }
+
+    [Fact]
+    public async Task TwoEpisodes_UnwatchingOne_RestoresTheStateBeforeThatEpisode()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Watch(w, 12);
+        await Process(w);
+        Assert.Equal(2, w.Anilist.Media[100].Progress);
+
+        // Episode 2's change was CURRENT 1 -> CURRENT 2.
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Unwatch(w, 12);
+        await Process(w);
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("watching", 1), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+
+        // Episode 1's change created the entry.
+        Unwatch(w, 11);
+        await Process(w);
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Null(w.Mal.Media[5100].Status);
+    }
+
+    [Fact]
+    public async Task UnwatchingTheFirstOfTwo_UndoesBoth()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Watch(w, 12);
+        await Process(w);
+
+        Unwatch(w, 11);
+        await Process(w);
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Null(w.Mal.Media[5100].Status);
+        Assert.Equal(0, w.Queue.SentCount);
+    }
+
+    [Fact]
+    public async Task ChangedOnTheTrackerSince_IsLeftAlone()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        // The user moved AniList on by hand in the meantime.
+        w.Anilist.Media[100].Progress = 3;
+
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(("CURRENT", 3), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.DoesNotContain(w.Anilist.Mutations, m => m["query"]!.GetValue<string>().Contains("DeleteMediaListEntry"));
+        Assert.Contains(w.Log.Lines, l => l.Contains("left alone"));
+        Assert.Null(w.Mal.Media[5100].Status);
+    }
+
+    [Fact]
+    public async Task DryRun_LogsTheWouldUndo()
+    {
+        var w = Setup(c => Dry(c));
+        Watch(w, 11);
+        await Process(w);
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(0, Sends(w));
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("Dry run") && l.Contains("would undo") && l.Contains("delete the list entry it added")));
+    }
+
+    [Fact]
+    public async Task UnwatchWithNothingSent_IsLogged()
+    {
+        var w = Setup(_ => { });
+        w.Shoko.Watch(11);
+        Unwatch(w, 11);
+        await Process(w);
+        Assert.Equal(0, Sends(w));
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("sent nothing")));
+    }
+}

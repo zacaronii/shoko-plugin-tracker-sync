@@ -50,6 +50,31 @@ public sealed class UserSettingsStore(IUserConfigurationService userConfiguratio
 }
 
 /// <summary>
+/// Keeps a tracker's "live since" in a user's own settings.
+/// </summary>
+public static class LiveSinceRecorder
+{
+    /// <summary>
+    /// The tracker's "live since" for the user: recorded as
+    /// <paramref name="now"/> when the tracker is live with none recorded
+    /// (switched on some other way than the Connect page), cleared when it is
+    /// not live. Saves only when something changes.
+    /// </summary>
+    /// <returns>The "live since" in force; <c>null</c> when the tracker is not live.</returns>
+    public static DateTimeOffset? Ensure(IUserSettingsStore store, IUser user, string tracker, DateTimeOffset now)
+    {
+        var settings = store.Load(user);
+        var current = settings.GetLiveSince(tracker);
+        if (settings.IsLive(tracker) == current.HasValue)
+            return current;
+
+        DateTimeOffset? result = null;
+        store.Update(user, c => result = c.UpdateLiveSince(tracker, now));
+        return result;
+    }
+}
+
+/// <summary>
 /// Hands out a user's MyAnimeList account, refreshing the access token
 /// before it expires. A refresh MAL refuses disconnects the user (the
 /// tokens are cleared and the reason is saved), which is logged once and
@@ -109,7 +134,7 @@ public sealed class MalAccountSource
             settings = await RefreshAsync(user, settings.MalRefreshToken, cancellationToken).ConfigureAwait(false);
 
         return settings is { IsMalActive: true, MalAccessToken: { Length: > 0 } token }
-            ? new TrackerAccount(token, settings.MalDryRun, settings.SyncRewatches)
+            ? Account(token, settings)
             : null;
     }
 
@@ -130,9 +155,18 @@ public sealed class MalAccountSource
 
         settings = await RefreshAsync(user, settings.MalRefreshToken, cancellationToken).ConfigureAwait(false);
         return settings is { IsMalActive: true, MalAccessToken: { Length: > 0 } token }
-            ? new TrackerAccount(token, settings.MalDryRun, settings.SyncRewatches)
+            ? Account(token, settings)
             : null;
     }
+
+    /// <summary>
+    /// The user's MyAnimeList "live since", recorded now when MyAnimeList is
+    /// live with none recorded; <c>null</c> when it is not live.
+    /// </summary>
+    public DateTimeOffset? MarkLive(IUser user, DateTimeOffset now) => LiveSinceRecorder.Ensure(_store, user, TrackerIDs.MyAnimeList, now);
+
+    private static TrackerAccount Account(string token, TrackerSyncUserConfiguration settings)
+        => new(token, settings.MalDryRun, settings.SyncRewatches, AnilistUserSettings.UndoWindow(settings.MalUndoWindowMinutes), settings.MalLiveSince);
 
     private async Task<TrackerSyncUserConfiguration?> RefreshAsync(IUser user, string refreshToken, CancellationToken cancellationToken)
     {

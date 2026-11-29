@@ -25,11 +25,13 @@ namespace Shoko.Plugin.TrackerSync;
 /// <param name="IsActive">Whether the user has the tracker on, with a token.</param>
 /// <param name="Account">The user's account, with a usable token; <c>null</c> when they have none.</param>
 /// <param name="ForceRefresh">Gets a new token after the tracker refused one; <c>null</c> when the tracker cannot refresh.</param>
+/// <param name="MarkLive">The user's "live since" on the tracker, recording the given time when the tracker is live with none recorded; <c>null</c> when it is not live. A lane without it has no cutoff.</param>
 public sealed record TrackerLane(
     SyncService Sync,
     Func<IUser, bool> IsActive,
     Func<IUser, CancellationToken, Task<TrackerAccount?>> Account,
-    Func<IUser, CancellationToken, Task<TrackerAccount?>>? ForceRefresh = null
+    Func<IUser, CancellationToken, Task<TrackerAccount?>>? ForceRefresh = null,
+    Func<IUser, DateTimeOffset, DateTimeOffset?>? MarkLive = null
 )
 {
     /// <summary>The tracker's ID.</summary>
@@ -48,11 +50,24 @@ public sealed record TrackerLanes(IReadOnlyList<TrackerLane> Lanes);
 /// Failures are logged and, when they may pass, tried again later for that
 /// tracker only; nothing is ever thrown back into Shoko.
 /// </summary>
+/// <remarks>
+/// <para>A watch from before a tracker went live (its "live since") is never
+/// sent live, including one still waiting in the queue or being retried.</para>
+/// <para>An unwatch undoes the change the plugin sent for that episode, when
+/// it comes within the user's undo window for the tracker. The sent changes
+/// are kept in memory for a few hours, so a restart forgets them.</para>
+/// </remarks>
 public sealed class SyncQueue : BackgroundService
 {
     internal const int MaxAttempts = 3;
 
     internal static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(5);
+
+    /// <summary>How much older than its event a last played time must be to count as an old watch.</summary>
+    internal static readonly TimeSpan PlayedAtMargin = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long sent changes are kept for undo: the longest window plus the retries.</summary>
+    internal static readonly TimeSpan SentChangeLifetime = TimeSpan.FromHours(3);
 
     private readonly IUserDataService _userData;
 
@@ -68,7 +83,14 @@ public sealed class SyncQueue : BackgroundService
 
     private readonly ILogger _logger;
 
-    private readonly ConcurrentDictionary<(int UserID, int SeriesID), Job> _pending = new();
+    // UndoEpisodeID: 0 for a watch job (one per series), else the unwatched episode.
+    private readonly ConcurrentDictionary<(int UserID, int SeriesID, int UndoEpisodeID), Job> _pending = new();
+
+    private readonly Lock _sentLock = new();
+
+    private readonly List<SentRecord> _sent = [];
+
+    private long _sentSequence;
 
     /// <summary>
     /// Constructed by Shoko through dependency injection.
@@ -95,7 +117,7 @@ public sealed class SyncQueue : BackgroundService
         SyncService sync,
         TimeProvider time,
         ILogger logger
-    ) : this(userData, users, metadata, config, [AnilistLane(sync, ownSettings, config, logger)], time, logger) { }
+    ) : this(userData, users, metadata, config, [AnilistLane(sync, new FuncSettingsStore(ownSettings), config, logger)], time, logger) { }
 
     internal SyncQueue(
         IUserDataService userData,
@@ -120,27 +142,42 @@ public sealed class SyncQueue : BackgroundService
     /// The AniList lane: the user's own settings when they hold a token, else
     /// the plugin's accounts list entry.
     /// </summary>
-    public static TrackerLane AnilistLane(SyncService sync, Func<IUser, TrackerSyncUserConfiguration?> ownSettings, Func<TrackerSyncConfiguration> config, ILogger logger)
+    public static TrackerLane AnilistLane(SyncService sync, IUserSettingsStore store, Func<TrackerSyncConfiguration> config, ILogger logger)
     {
-        AnilistUserSettings? Settings(IUser user)
+        // Accounts list entries live in the plugin settings; their "live since" is kept in memory.
+        var listLiveSince = new ConcurrentDictionary<int, DateTimeOffset>();
+
+        TrackerSyncUserConfiguration? Own(IUser user)
         {
-            TrackerSyncUserConfiguration? own = null;
             try
             {
-                own = ownSettings(user);
+                return store.Load(user);
             }
             catch (Exception ex)
             {
                 logger.LogDebug(ex, "Unable to read the Tracker Sync user configuration of {User}.", user.Username);
+                return null;
             }
+        }
 
-            return ShokoAdapter.ResolveSettings(user.Username, own, config());
+        AnilistUserSettings? Settings(IUser user) => ShokoAdapter.ResolveSettings(user.Username, Own(user), config());
+
+        DateTimeOffset? MarkLive(IUser user, DateTimeOffset now)
+        {
+            var own = Own(user);
+            if (own is not null && !string.IsNullOrWhiteSpace(own.AccessToken))
+                return LiveSinceRecorder.Ensure(store, user, TrackerIDs.Anilist, now);
+            if (Settings(user) is { IsActive: true, DryRun: false } listed)
+                return listed.LiveSince ?? listLiveSince.GetOrAdd(user.LocalID, now);
+            listLiveSince.TryRemove(user.LocalID, out _);
+            return null;
         }
 
         return new TrackerLane(
             sync,
             user => Settings(user) is { IsActive: true },
-            (user, _) => Task.FromResult(Settings(user) is { IsActive: true } s ? new TrackerAccount(s.AccessToken!, s.DryRun, s.SyncRewatches) : null)
+            (user, _) => Task.FromResult(Settings(user) is { IsActive: true } s ? new TrackerAccount(s.AccessToken!, s.DryRun, s.SyncRewatches, AnilistUserSettings.UndoWindow(s.UndoWindowMinutes)) : null),
+            MarkLive: MarkLive
         );
     }
 
@@ -148,7 +185,7 @@ public sealed class SyncQueue : BackgroundService
     /// The MyAnimeList lane, with token refresh.
     /// </summary>
     public static TrackerLane MalLane(SyncService sync, MalAccountSource accounts)
-        => new(sync, accounts.IsActive, accounts.GetAccountAsync, accounts.ForceRefreshAsync);
+        => new(sync, accounts.IsActive, accounts.GetAccountAsync, accounts.ForceRefreshAsync, accounts.MarkLive);
 
     /// <summary>
     /// The number of series waiting to be synced.
@@ -187,15 +224,28 @@ public sealed class SyncQueue : BackgroundService
     {
         try
         {
-            if (!ShokoAdapter.IsWatchEvent(e))
+            var watch = ShokoAdapter.IsWatchEvent(e);
+            if (!watch && !ShokoAdapter.IsUnwatchEvent(e))
                 return;
             var active = ActiveLanes(e.User);
             if (active.Count is 0)
                 return;
 
-            var due = _time.GetUtcNow() + TimeSpan.FromSeconds(Math.Max(0, _config().DebounceSeconds));
-            var job = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, due, 1, null);
-            _pending[(job.UserID, job.SeriesID)] = job;
+            var now = _time.GetUtcNow();
+            if (!watch)
+            {
+                // Undo right away: a watch of the same series still waiting is built from Shoko's state when it runs.
+                var undo = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, now, 1, null, now, Undo: true);
+                _pending[(undo.UserID, undo.SeriesID, undo.EpisodeID)] = undo;
+                return;
+            }
+
+            // A tracker switched live outside the Connect page gets its "live since" now, so this watch counts.
+            foreach (var lane in active)
+                MarkLive(lane, e.User, now);
+            var due = now + TimeSpan.FromSeconds(Math.Max(0, _config().DebounceSeconds));
+            var job = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, due, 1, null, now);
+            _pending[(job.UserID, job.SeriesID, 0)] = job;
         }
         catch (Exception ex)
         {
@@ -213,12 +263,14 @@ public sealed class SyncQueue : BackgroundService
         foreach (var (key, job) in due)
         {
             // Skip it when a newer event replaced it in the meantime.
-            if (!_pending.TryRemove(new KeyValuePair<(int, int), Job>(key, job)))
+            if (!_pending.TryRemove(new KeyValuePair<(int, int, int), Job>(key, job)))
                 continue;
 
             try
             {
-                var failed = await RunAsync(job, cancellationToken).ConfigureAwait(false);
+                var failed = job.Undo
+                    ? await RunUndoAsync(job, cancellationToken).ConfigureAwait(false)
+                    : await RunAsync(job, cancellationToken).ConfigureAwait(false);
                 if (failed.Count > 0)
                 {
                     var retry = job with { Due = _time.GetUtcNow() + RetryDelay * job.Attempt, Attempt = job.Attempt + 1, Trackers = [.. failed] };
@@ -251,23 +303,33 @@ public sealed class SyncQueue : BackgroundService
             return [];
 
         var snapshot = ShokoAdapter.BuildSnapshot(series, episode, user, _userData);
+        // The watch time is when the event came, so a queued or retried watch keeps the time it
+        // happened; or the last played time when that is clearly older (an old watch reported
+        // again). Shoko saves the time a moment before the event, rounded, hence the margin.
+        snapshot = snapshot with { WatchedAt = snapshot.WatchedAt is { } played && played < job.EventAt - PlayedAtMargin ? played : job.EventAt };
         var retry = new List<string>();
         foreach (var lane in lanes)
         {
             var name = lane.Sync.Tracker.Name;
             try
             {
-                var account = await lane.Account(user, cancellationToken).ConfigureAwait(false);
+                var account = Live(lane, user, await lane.Account(user, cancellationToken).ConfigureAwait(false));
+                IReadOnlyList<SyncResult> results;
                 try
                 {
-                    await lane.Sync.SyncAccountAsync(account, user.Username, snapshot, cancellationToken).ConfigureAwait(false);
+                    results = await lane.Sync.SyncDetailedAsync(account, user.Username, snapshot, cancellationToken).ConfigureAwait(false);
                 }
                 catch (TrackerAuthException) when (lane.ForceRefresh is not null)
                 {
                     // One refresh and one more try; a second refusal is final.
-                    account = await lane.ForceRefresh(user, cancellationToken).ConfigureAwait(false);
-                    if (account is not null)
-                        await lane.Sync.SyncAccountAsync(account, user.Username, snapshot, cancellationToken).ConfigureAwait(false);
+                    account = Live(lane, user, await lane.ForceRefresh(user, cancellationToken).ConfigureAwait(false));
+                    results = account is null ? [] : await lane.Sync.SyncDetailedAsync(account, user.Username, snapshot, cancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (var result in results)
+                {
+                    if (result.Change is { } change)
+                        Remember(new SentRecord(job.UserID, lane.ID, job.SeriesID, change, _time.GetUtcNow(), 0));
                 }
             }
             catch (TrackerException ex) when (ex.IsTransient && job.Attempt < MaxAttempts)
@@ -292,6 +354,175 @@ public sealed class SyncQueue : BackgroundService
         return retry;
     }
 
+    /// <summary>
+    /// Undoes, on each tracker, the change sent for an unwatched episode, when
+    /// the unwatch came within the user's undo window.
+    /// </summary>
+    /// <returns>The trackers that failed for a passing reason and get another try.</returns>
+    private async Task<IReadOnlyList<string>> RunUndoAsync(Job job, CancellationToken cancellationToken)
+    {
+        if (_users.GetUserByID(job.UserID) is not { } user)
+            return [];
+        var lanes = ActiveLanes(user).Where(l => job.Trackers is null || job.Trackers.Contains(l.ID)).ToList();
+        if (lanes.Count is 0)
+            return [];
+        if (_metadata.GetShokoEpisodeByID(job.EpisodeID) is not { } episode)
+            return [];
+        var seriesName = _metadata.GetShokoSeriesByID(job.SeriesID)?.Title ?? $"series {job.SeriesID}";
+        var number = episode.EpisodeNumber;
+
+        var retry = new List<string>();
+        foreach (var lane in lanes)
+        {
+            var name = lane.Sync.Tracker.Name;
+            try
+            {
+                var account = await lane.Account(user, cancellationToken).ConfigureAwait(false);
+                if (account is null)
+                    continue;
+                try
+                {
+                    await UndoOnLaneAsync(lane, account, user, job, seriesName, number, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TrackerAuthException) when (lane.ForceRefresh is not null)
+                {
+                    account = await lane.ForceRefresh(user, cancellationToken).ConfigureAwait(false);
+                    if (account is not null)
+                        await UndoOnLaneAsync(lane, account, user, job, seriesName, number, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (TrackerException ex) when (ex.IsTransient && job.Attempt < MaxAttempts)
+            {
+                _logger.LogWarning("{Tracker} undo for user {UserID}, series {SeriesID} failed ({Message}); trying again in {Delay}.", name, job.UserID, job.SeriesID, ex.Message, RetryDelay * job.Attempt);
+                retry.Add(lane.ID);
+            }
+            catch (TrackerException ex)
+            {
+                _logger.LogWarning("{Tracker} undo for user {UserID}, series {SeriesID} failed: {Message}", name, job.UserID, job.SeriesID, ex.Message);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "{Tracker} undo for user {UserID}, series {SeriesID} failed.", name, job.UserID, job.SeriesID);
+            }
+        }
+
+        return retry;
+    }
+
+    private async Task UndoOnLaneAsync(TrackerLane lane, TrackerAccount account, IUser user, Job job, string seriesName, int number, CancellationToken cancellationToken)
+    {
+        var name = lane.Sync.Tracker.Name;
+        if (account.UndoWindow <= TimeSpan.Zero)
+        {
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} undo window is off; nothing changed.", seriesName, number, user.Username, name);
+            return;
+        }
+
+        // Per entry, the latest change that carried this episode.
+        List<SentRecord> found;
+        lock (_sentLock)
+        {
+            Prune();
+            found = [.. _sent
+                .Where(r => r.UserID == job.UserID && r.Tracker == lane.ID && r.SeriesID == job.SeriesID && r.Change.Episodes.Contains(number))
+                .GroupBy(r => r.Change.MediaID)
+                .Select(g => g.MaxBy(r => r.Sequence)!)];
+        }
+
+        if (found.Count is 0)
+        {
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the plugin sent nothing to {Tracker} for it recently; nothing changed.", seriesName, number, user.Username, name);
+            return;
+        }
+
+        foreach (var record in found)
+        {
+            var age = job.EventAt - record.SentAt;
+            if (age > account.UndoWindow)
+            {
+                _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} change was sent {Age:0} minutes before, outside the {Window:0}-minute undo window; nothing changed.", seriesName, number, user.Username, name, age.TotalMinutes, account.UndoWindow.TotalMinutes);
+                continue;
+            }
+
+            if (record.Change.DryRun && !account.DryRun)
+            {
+                _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: its {Tracker} change was only a dry run, so there is nothing to undo.", seriesName, number, user.Username, name);
+                continue;
+            }
+
+            var what = record.Change.Prior is null ? "delete the list entry it added" : $"put the entry back to {record.Change.Prior.Describe()}";
+            if (account.DryRun)
+            {
+                _logger.LogInformation("Dry run for {User}: {Series} episode {Episode} was unwatched; would undo the {Tracker} change to {MediaID} and {What}.", user.Username, seriesName, number, name, record.Change.MediaID, what);
+                continue;
+            }
+
+            // The entry should still show what the plugin set last; the undo also discards the later changes built on it.
+            List<SentRecord> laterOrSame;
+            lock (_sentLock)
+                laterOrSame = [.. _sent.Where(r => r.UserID == job.UserID && r.Tracker == lane.ID && r.Change.MediaID == record.Change.MediaID && r.Sequence >= record.Sequence)];
+            var last = laterOrSame.Where(r => !r.Change.DryRun).MaxBy(r => r.Sequence) ?? record;
+            var outcome = await lane.Sync.UndoAsync(account, user.Username, seriesName, number, record.Change, last.Change.AfterStatus, last.Change.AfterProgress, cancellationToken).ConfigureAwait(false);
+            if (outcome is SyncOutcome.Undone or SyncOutcome.LeftAlone or SyncOutcome.UpToDate or SyncOutcome.NotOnTracker)
+            {
+                lock (_sentLock)
+                    _sent.RemoveAll(r => laterOrSame.Contains(r));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The account with its "live since"; a dry run needs none.
+    /// </summary>
+    private TrackerAccount? Live(TrackerLane lane, IUser user, TrackerAccount? account)
+        => account is { DryRun: false } ? account with { LiveSince = MarkLive(lane, user, _time.GetUtcNow()) } : account;
+
+    private DateTimeOffset? MarkLive(TrackerLane lane, IUser user, DateTimeOffset now)
+    {
+        if (lane.MarkLive is null)
+            return null;
+        try
+        {
+            return lane.MarkLive(user, now);
+        }
+        catch (Exception ex)
+        {
+            // Unknown: treat everything queued so far as from before.
+            _logger.LogWarning(ex, "Unable to record when {Tracker} went live for {User}.", lane.Sync.Tracker.Name, user.Username);
+            return now;
+        }
+    }
+
+    private void Remember(SentRecord record)
+    {
+        lock (_sentLock)
+        {
+            Prune();
+            _sent.Add(record with { Sequence = ++_sentSequence });
+        }
+    }
+
+    // Under _sentLock.
+    private void Prune()
+    {
+        var oldest = _time.GetUtcNow() - SentChangeLifetime;
+        _sent.RemoveAll(r => r.SentAt < oldest);
+    }
+
+    /// <summary>The changes kept for undo.</summary>
+    internal int SentCount
+    {
+        get
+        {
+            lock (_sentLock)
+                return _sent.Count;
+        }
+    }
+
     private List<TrackerLane> ActiveLanes(IUser user)
     {
         var result = new List<TrackerLane>();
@@ -311,6 +542,23 @@ public sealed class SyncQueue : BackgroundService
         return result;
     }
 
-    // Trackers: the trackers still to sync; null for all.
-    internal sealed record Job(int UserID, int SeriesID, int EpisodeID, DateTimeOffset Due, int Attempt, ImmutableHashSet<string>? Trackers);
+    // Trackers: the trackers still to sync; null for all. EventAt: when the (latest) event came.
+    internal sealed record Job(int UserID, int SeriesID, int EpisodeID, DateTimeOffset Due, int Attempt, ImmutableHashSet<string>? Trackers, DateTimeOffset EventAt, bool Undo = false);
+
+    private sealed record SentRecord(int UserID, string Tracker, int SeriesID, SentChange Change, DateTimeOffset SentAt, long Sequence);
+
+    /// <summary>
+    /// Settings read through a function; a change is applied to the loaded
+    /// object (tests hand in one they keep).
+    /// </summary>
+    private sealed class FuncSettingsStore(Func<IUser, TrackerSyncUserConfiguration?> load) : IUserSettingsStore
+    {
+        public TrackerSyncUserConfiguration Load(IUser user) => load(user) ?? new TrackerSyncUserConfiguration();
+
+        public void Update(IUser user, Action<TrackerSyncUserConfiguration> change)
+        {
+            if (load(user) is { } settings)
+                change(settings);
+        }
+    }
 }

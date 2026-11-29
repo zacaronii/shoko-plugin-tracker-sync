@@ -26,13 +26,31 @@ public static class ShokoAdapter
     /// episode newly or again watched, not an import, an unwatch or a
     /// favorite, tag or rating change.
     /// </summary>
+    /// <remarks>
+    /// Watched means a last played time, as in Shoko's own watched counts and
+    /// Web UI. Shoko's unwatch clears the last played time but keeps the play
+    /// count, so a play count alone is not a watch.
+    /// </remarks>
     public static bool IsWatchEvent(EpisodeUserDataSavedEventArgs e)
     {
         if (e.IsImport || e.Reason.HasFlag(EpisodeUserDataSaveReason.Import))
             return false;
         if ((e.Reason & (EpisodeUserDataSaveReason.LastPlayedAt | EpisodeUserDataSaveReason.PlaybackCount)) is 0)
             return false;
-        if (!(e.UserData.LastPlayedAt.HasValue || e.UserData.PlaybackCount > 0))
+        if (!e.UserData.LastPlayedAt.HasValue)
+            return false;
+        return e.Episode.Type is EpisodeType.Episode;
+    }
+
+    /// <summary>
+    /// Whether a saved episode is an unwatch: a regular episode whose last
+    /// played time was cleared, not by an import.
+    /// </summary>
+    public static bool IsUnwatchEvent(EpisodeUserDataSavedEventArgs e)
+    {
+        if (e.IsImport || e.Reason.HasFlag(EpisodeUserDataSaveReason.Import))
+            return false;
+        if (!e.Reason.HasFlag(EpisodeUserDataSaveReason.LastPlayedAt) || e.UserData.LastPlayedAt.HasValue)
             return false;
         return e.Episode.Type is EpisodeType.Episode;
     }
@@ -65,6 +83,16 @@ public static class ShokoAdapter
     }
 
     /// <summary>
+    /// A Shoko time (stored as local time) as UTC.
+    /// </summary>
+    public static DateTimeOffset? ToUtc(DateTime? value) => value switch
+    {
+        null => null,
+        { Kind: DateTimeKind.Utc } utc => new DateTimeOffset(utc),
+        { } local => new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Local)).ToUniversalTime(),
+    };
+
+    /// <summary>
     /// What the user has watched of a series, with the episode that started
     /// the sync.
     /// </summary>
@@ -76,7 +104,7 @@ public static class ShokoAdapter
             if (episode.Type is not EpisodeType.Episode)
                 continue;
             var data = userData.GetEpisodeUserData(episode, user);
-            if (data.LastPlayedAt.HasValue || data.PlaybackCount > 0)
+            if (data.LastPlayedAt.HasValue)
                 watched[episode.EpisodeNumber] = data.LastPlayedAt;
         }
 
@@ -87,7 +115,8 @@ public static class ShokoAdapter
             GetLinkedAnilistIDs(series),
             watched,
             trigger.EpisodeNumber,
-            triggerData.PlaybackCount > 1
+            triggerData.PlaybackCount > 1,
+            ToUtc(triggerData.LastPlayedAt)
         );
     }
 }

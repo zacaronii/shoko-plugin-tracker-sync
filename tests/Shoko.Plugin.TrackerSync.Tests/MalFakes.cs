@@ -48,6 +48,8 @@ internal sealed class FakeMal : HttpMessageHandler
 
     public List<Request> Patches => [.. Requests.Where(r => r.Method == HttpMethod.Patch)];
 
+    public List<Request> Deletes => [.. Requests.Where(r => r.Method == HttpMethod.Delete)];
+
     public List<Request> TokenRequests => [.. Requests.Where(r => r.Uri.AbsoluteUri == MalClient.TokenUrl)];
 
     public Queue<Func<HttpResponseMessage>> Interjections { get; } = new();
@@ -86,6 +88,14 @@ internal sealed class FakeMal : HttpMessageHandler
         var id = int.Parse(segments[2]);
         if (!Media.TryGetValue(id, out var anime))
             return Json("""{"error":"not_found"}""", HttpStatusCode.NotFound);
+
+        if (request.Method == HttpMethod.Delete)
+        {
+            if (anime.Status is null)
+                return Json("""{"error":"not_found"}""", HttpStatusCode.NotFound);
+            (anime.Status, anime.Watched, anime.Rewatching, anime.Times) = (null, 0, false, 0);
+            return Json("[]");
+        }
 
         if (request.Method == HttpMethod.Patch)
         {

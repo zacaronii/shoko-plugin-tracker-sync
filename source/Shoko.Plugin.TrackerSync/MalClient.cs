@@ -101,6 +101,13 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
         await Send(token, HttpMethod.Patch, $"{ApiUrl}/anime/{update.MediaID}/my_list_status", form, notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <inheritdoc/>
+    public async Task DeleteEntryAsync(string token, TrackerMedia media, CancellationToken cancellationToken)
+    {
+        // A 404 means the anime is not on the list: already gone.
+        await Send(token, HttpMethod.Delete, $"{ApiUrl}/anime/{media.ID}/my_list_status", null, notFoundIsNull: true, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// The form fields of a list update: only the fields being set, and never a score.
     /// </summary>

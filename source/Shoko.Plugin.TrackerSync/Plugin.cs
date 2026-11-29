@@ -125,7 +125,7 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             var mal = new SyncService(provider.GetRequiredService<MalClient>(), mappings, () => config.Load(), provider.GetRequiredService<ILogger<SyncService>>());
             var malAccounts = new MalAccountSource(provider.GetRequiredService<MalClient>(), store, () => config.Load(), TimeProvider.System, provider.GetRequiredService<ILogger<MalAccountSource>>());
             return new TrackerLanes([
-                SyncQueue.AnilistLane(anilist, store.Load, () => config.Load(), provider.GetRequiredService<ILogger<SyncQueue>>()),
+                SyncQueue.AnilistLane(anilist, store, () => config.Load(), provider.GetRequiredService<ILogger<SyncQueue>>()),
                 SyncQueue.MalLane(mal, malAccounts),
             ]);
         });
@@ -133,5 +133,5 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
         serviceCollection.AddHostedService<SyncQueue>();
     }
 
-    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.2.6";
+    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
 }

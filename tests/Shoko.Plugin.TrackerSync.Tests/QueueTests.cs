@@ -87,10 +87,20 @@ internal sealed class FakeShoko
         return data.Object;
     }
 
+    /// <summary>When set, a watch is played at its time (as Shoko stores it: local time), else at a fixed date.</summary>
+    public ManualClock? Clock { get; set; }
+
     public void Watch(int episodeID)
     {
         var (_, count) = Watched.GetValueOrDefault(episodeID);
-        Watched[episodeID] = (new DateTime(2026, 11, 28), count + 1);
+        Watched[episodeID] = (Clock?.Now.LocalDateTime ?? new DateTime(2026, 11, 28), count + 1);
+    }
+
+    /// <summary>Unwatches as Shoko does: the last played time goes, the play count stays.</summary>
+    public void Unwatch(int episodeID)
+    {
+        var (_, count) = Watched.GetValueOrDefault(episodeID);
+        Watched[episodeID] = (null, count);
     }
 
     public EpisodeUserDataSavedEventArgs Saved(int episodeID, EpisodeUserDataSaveReason reason = EpisodeUserDataSaveReason.LastPlayedAt | EpisodeUserDataSaveReason.PlaybackCount, string? importSource = null)
@@ -124,10 +134,29 @@ public class EventFilterTests
     }
 
     [Fact]
-    public void Unwatch_IsIgnored()
+    public void Unwatch_IsNotAWatch_ButAnUnwatch()
     {
         var shoko = new FakeShoko();
         Assert.False(ShokoAdapter.IsWatchEvent(shoko.Saved(11, EpisodeUserDataSaveReason.LastPlayedAt)));
+
+        // Shoko's unwatch keeps the play count: that is still an unwatch.
+        shoko.Watch(11);
+        shoko.Unwatch(11);
+        var e = shoko.Saved(11, EpisodeUserDataSaveReason.LastPlayedAt);
+        Assert.Equal(1, e.UserData.PlaybackCount);
+        Assert.False(ShokoAdapter.IsWatchEvent(e));
+        Assert.True(ShokoAdapter.IsUnwatchEvent(e));
+    }
+
+    [Fact]
+    public void Watch_IsNotAnUnwatch()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(11);
+        Assert.False(ShokoAdapter.IsUnwatchEvent(shoko.Saved(11)));
+        shoko.Watch(21);
+        shoko.Unwatch(21);
+        Assert.False(ShokoAdapter.IsUnwatchEvent(shoko.Saved(21, EpisodeUserDataSaveReason.LastPlayedAt)));
     }
 
     [Fact]
@@ -164,6 +193,18 @@ public class AdapterTests
         Assert.Equal(3, snapshot.TriggerEpisodeNumber);
         Assert.Equal(10, snapshot.AnidbAnimeID);
         Assert.False(snapshot.TriggerIsRepeat);
+    }
+
+    [Fact]
+    public void Snapshot_UnwatchedEpisodeWithAPlayCount_IsNotWatched()
+    {
+        var shoko = new FakeShoko();
+        shoko.Watch(11);
+        shoko.Watch(12);
+        shoko.Unwatch(11);
+
+        var snapshot = ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[12].Object, shoko.User.Object, shoko.UserData.Object);
+        Assert.Equal([2], snapshot.Watched.Keys);
     }
 
     [Fact]
@@ -218,6 +259,7 @@ public class QueueTests
         var mappings = new FakeMappings(new() { [10] = [MappingTarget.Identity(100)] });
         var sync = Make.Sync(client, mappings, config);
         var clock = new ManualClock();
+        shoko.Clock = clock;
         var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, _ => own, () => config, sync, clock, NullLogger.Instance);
         return (queue, anilist, clock, shoko);
     }

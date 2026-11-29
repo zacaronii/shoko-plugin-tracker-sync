@@ -21,7 +21,10 @@ internal sealed class FakeAnilist : HttpMessageHandler
         public int Progress { get; set; }
         public int Repeat { get; set; }
         public bool HasEntry => Status is not null;
+        public int EntryID { get; set; }
     }
+
+    private int _nextEntryID = 9000;
 
     public const string Token = "test-token";
 
@@ -63,10 +66,22 @@ internal sealed class FakeAnilist : HttpMessageHandler
         var variables = body["variables"]!.AsObject();
         if (query.Contains("Viewer"))
             return Json("""{"data":{"Viewer":{"id":1,"name":"AniViewer"}}}""");
+        if (query.Contains("DeleteMediaListEntry"))
+        {
+            var entryID = variables["id"]!.GetValue<int>();
+            var gone = Media.Values.FirstOrDefault(m => m.HasEntry && m.EntryID == entryID);
+            if (gone is null)
+                return Json("""{"data":{"DeleteMediaListEntry":null},"errors":[{"message":"Not Found.","status":404}]}""", HttpStatusCode.NotFound);
+            (gone.Status, gone.Progress, gone.Repeat, gone.EntryID) = (null, 0, 0, 0);
+            return Json("""{"data":{"DeleteMediaListEntry":{"deleted":true}}}""");
+        }
+
         if (query.TrimStart().StartsWith("mutation"))
         {
             var id = variables["mediaId"]!.GetValue<int>();
             var anime = Media[id];
+            if (!anime.HasEntry)
+                anime.EntryID = ++_nextEntryID;
             if (variables["status"] is { } status)
                 anime.Status = status.GetValue<string>();
             else
@@ -82,7 +97,7 @@ internal sealed class FakeAnilist : HttpMessageHandler
         if (!Media.TryGetValue(mediaID, out var media))
             return Json("""{"data":{"Media":null},"errors":[{"message":"Not Found.","status":404}]}""", HttpStatusCode.NotFound);
         var entry = media.HasEntry
-            ? $$$"""{"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{"year":null,"month":null,"day":null},"completedAt":{"year":null,"month":null,"day":null}}"""
+            ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{"year":null,"month":null,"day":null},"completedAt":{"year":null,"month":null,"day":null}}"""
             : "null";
         var episodes = media.Episodes?.ToString() ?? "null";
         return Json("{\"data\":{\"Media\":{\"id\":" + mediaID + ",\"episodes\":" + episodes + ",\"mediaListEntry\":" + entry + "}}}");

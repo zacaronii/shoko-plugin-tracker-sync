@@ -134,7 +134,8 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
     }
 
     /// <summary>
-    /// Turns syncing and dry run on or off for the signed-in user's tracker.
+    /// Turns syncing and dry run on or off for the signed-in user's tracker,
+    /// and sets its undo window when given.
     /// </summary>
     /// <param name="tracker"><c>anilist</c> or <c>mal</c>.</param>
     /// <param name="body">The new values.</param>
@@ -145,7 +146,7 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
             return Unauthorized();
         try
         {
-            connect.SetSwitches(user, tracker, body.Enabled, body.DryRun);
+            connect.SetSwitches(user, tracker, body.Enabled, body.DryRun, body.UndoWindowMinutes);
             return NoContent();
         }
         catch (ConnectException ex)
@@ -205,7 +206,7 @@ public sealed class ClientSettingsUpdate
     public string? CallbackBaseUrl { get; set; }
 }
 
-/// <summary>A tracker's two switches.</summary>
+/// <summary>A tracker's switches.</summary>
 public sealed class TrackerSwitches
 {
     /// <summary>Sync on.</summary>
@@ -213,6 +214,9 @@ public sealed class TrackerSwitches
 
     /// <summary>Only log.</summary>
     public bool DryRun { get; set; } = true;
+
+    /// <summary>The undo window in minutes (0, 5, 10, 30 or 60; 0 is off); <c>null</c> keeps it.</summary>
+    public int? UndoWindowMinutes { get; set; }
 }
 
 /// <summary>Where to send the browser.</summary>
@@ -284,6 +288,7 @@ internal static class ConnectPages
           a.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
           .field { display: block; margin: 10px 0; }
           .field span { display: block; margin-bottom: 4px; }
+          select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
           .field input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
           code { word-break: break-all; }
         </style>
@@ -363,15 +368,37 @@ internal static class ConnectPages
             }).catch(function (e) { fail(e.message); });
             return a;
           }
+          function save(id, body) {
+            fetch(base + "/" + id + "/settings", { method: "PUT", headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })
+              .then(function (r) {
+                if (r.ok) { load(); return; }
+                return r.json().then(function (b) { throw new Error((b && (b.Message || b.message)) || ("Saving failed: HTTP " + r.status)); }, function () { throw new Error("Saving failed: HTTP " + r.status); });
+              }).catch(function (e) { fail(e.message); });
+          }
           function toggle(id, field, label, enabled, dryRun) {
             var p = el("p"); var l = el("label"); var c = el("input"); c.type = "checkbox";
             c.checked = field === "Enabled" ? enabled : dryRun;
             c.addEventListener("change", function () {
-              var body = { Enabled: field === "Enabled" ? c.checked : enabled, DryRun: field === "DryRun" ? c.checked : dryRun };
-              fetch(base + "/" + id + "/settings", { method: "PUT", headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })
-                .then(function (r) { if (!r.ok) throw new Error("Saving failed: HTTP " + r.status); load(); }).catch(function (e) { fail(e.message); });
+              save(id, { Enabled: field === "Enabled" ? c.checked : enabled, DryRun: field === "DryRun" ? c.checked : dryRun });
             });
             l.appendChild(c); l.appendChild(document.createTextNode(" " + label)); p.appendChild(l); return p;
+          }
+          function undoWindow(id, minutes, enabled, dryRun) {
+            var p = el("p"); var l = el("label"); var s = document.createElement("select");
+            [[0, "Off"], [5, "5 minutes"], [10, "10 minutes"], [30, "30 minutes"], [60, "60 minutes"]].forEach(function (o) {
+              var opt = el("option", o[1]); opt.value = String(o[0]); if (o[0] === minutes) opt.selected = true; s.appendChild(opt);
+            });
+            s.addEventListener("change", function () { save(id, { Enabled: enabled, DryRun: dryRun, UndoWindowMinutes: parseInt(s.value, 10) }); });
+            l.appendChild(document.createTextNode("Undo window: ")); l.appendChild(s); p.appendChild(l);
+            p.appendChild(el("span", " Unwatching an episode this soon after its watch was sent undoes that change here.", "muted"));
+            return p;
+          }
+          function liveLine(t, get) {
+            var since = get("LiveSince");
+            if (!get("Enabled")) return el("p", "Not live: sync is off, nothing is sent.", "muted");
+            if (get("DryRun")) return el("p", "Not live: dry run is on, nothing is sent.", "muted");
+            if (!since) return el("p", "Live: the start time is recorded with the next watch.", "muted");
+            return el("p", "Live since " + new Date(since).toLocaleString() + ". Nothing watched before this is sent.", "muted");
           }
           function disconnect(id) { call("POST", "/" + id + "/disconnect").then(load).catch(function (e) { fail(e.message); }); }
           function render(status) {
@@ -389,6 +416,8 @@ internal static class ConnectPages
                 card.appendChild(el("p", "\u25CF Connected" + (get("AccountName") ? " as " + get("AccountName") : "") + ".", "ok"));
                 card.appendChild(toggle(get("Tracker"), "Enabled", "Sync my watches to " + get("Name"), get("Enabled"), get("DryRun")));
                 card.appendChild(toggle(get("Tracker"), "DryRun", "Dry run: only log what would be sent", get("Enabled"), get("DryRun")));
+                card.appendChild(liveLine(t, get));
+                card.appendChild(undoWindow(get("Tracker"), get("UndoWindowMinutes"), get("Enabled"), get("DryRun")));
               } else {
                 card.appendChild(el("p", "\u25CB Not connected. Press Connect, approve on " + get("Name") + " in the new tab, then come back here.", "muted"));
               }

@@ -284,6 +284,7 @@ public class BothTrackersTests
         var config = MalMake.Config();
         var shoko = new FakeShoko();
         var clock = new ManualClock();
+        shoko.Clock = clock;
         var (anilist, anilistFake) = Make.Client();
         var (mal, malFake) = MalMake.Client(clock);
         anilistFake.Media[100] = new() { Episodes = 3 };
@@ -303,7 +304,7 @@ public class BothTrackersTests
         store.Data[1] = own;
         var lanes = new[]
         {
-            SyncQueue.AnilistLane(Make.Sync(anilist, mappings, config), store.Load, () => config, NullLogger.Instance),
+            SyncQueue.AnilistLane(Make.Sync(anilist, mappings, config), store, () => config, NullLogger.Instance),
             SyncQueue.MalLane(Make.Sync(mal, mappings, config), new MalAccountSource(mal, store, () => config, clock, NullLogger.Instance)),
         };
         var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, lanes, clock, NullLogger.Instance);

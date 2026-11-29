@@ -28,7 +28,18 @@ public sealed record ConnectResult(bool Success, string? TrackerName, string Mes
 /// What a user's connection to one tracker looks like, for the Connect page.
 /// Never carries a token.
 /// </summary>
-public sealed record TrackerConnection(string Tracker, string Name, bool ClientConfigured, bool Connected, string? AccountName, bool Enabled, bool DryRun, DateTimeOffset? ExpiresAt, string? Status);
+/// <param name="Tracker">The tracker's ID.</param>
+/// <param name="Name">The tracker's name.</param>
+/// <param name="ClientConfigured">Whether the plugin has an API client for it.</param>
+/// <param name="Connected">Whether the user has a token.</param>
+/// <param name="AccountName">The tracker account's name.</param>
+/// <param name="Enabled">Sync on.</param>
+/// <param name="DryRun">Only log.</param>
+/// <param name="ExpiresAt">When the access token expires, where known.</param>
+/// <param name="Status">Why the plugin disconnected it, if it did.</param>
+/// <param name="LiveSince">When live sync was turned on; <c>null</c> when it is not live.</param>
+/// <param name="UndoWindowMinutes">The undo window in minutes; 0 is off.</param>
+public sealed record TrackerConnection(string Tracker, string Name, bool ClientConfigured, bool Connected, string? AccountName, bool Enabled, bool DryRun, DateTimeOffset? ExpiresAt, string? Status, DateTimeOffset? LiveSince = null, int UndoWindowMinutes = TrackerSyncUserConfiguration.DefaultUndoWindowMinutes);
 
 /// <summary>
 /// The Connect flow. <see cref="Start"/> makes a single-use state value bound
@@ -185,8 +196,10 @@ public sealed class ConnectService
             _logger.LogWarning("Connected {Tracker} for {User}, but reading the account name failed: {Message}", oauth.Name, user.Username, ex.Message);
         }
 
+        var now = _time.GetUtcNow();
         _store.Update(user, c =>
         {
+            var wasLive = c.IsLive(oauth.ID);
             if (oauth.ID == TrackerIDs.Anilist)
             {
                 c.AccessToken = tokens.AccessToken;
@@ -202,6 +215,8 @@ public sealed class ConnectService
                 c.MalStatus = null;
                 c.MalEnabled = true;
             }
+
+            c.UpdateLiveSince(oauth.ID, now, wasLive);
         });
         _logger.LogInformation("Connected {User} to {Tracker} as {Account}.", user.Username, oauth.Name, name ?? "an account whose name could not be read");
         return new(true, oauth.Name, name is null ? $"Connected to {oauth.Name}." : $"Connected as {name}.", name);
@@ -232,26 +247,43 @@ public sealed class ConnectService
                 c.MalStatus = null;
                 c.MalEnabled = false;
             }
+
+            c.UpdateLiveSince(oauth.ID, _time.GetUtcNow());
         });
         _logger.LogInformation("{User} disconnected {Tracker}.", user.Username, oauth.Name);
     }
 
     /// <summary>
-    /// Sets a user's two switches for a tracker.
+    /// Sets a user's switches for a tracker: sync, dry run and, when given,
+    /// the undo window. Going live records "live since" as now; leaving live
+    /// clears it.
     /// </summary>
-    /// <exception cref="ConnectException">The tracker is unknown.</exception>
-    public void SetSwitches(IUser user, string tracker, bool enabled, bool dryRun)
+    /// <exception cref="ConnectException">The tracker is unknown, or the undo window is not one of the choices.</exception>
+    public void SetSwitches(IUser user, string tracker, bool enabled, bool dryRun, int? undoWindowMinutes = null)
     {
         if (!_trackers.TryGetValue(tracker ?? string.Empty, out var oauth))
             throw new ConnectException($"There is no tracker \"{tracker}\".");
+        if (undoWindowMinutes is { } minutes && !TrackerSyncUserConfiguration.UndoWindowChoices.Contains(minutes))
+            throw new ConnectException($"The undo window must be one of {string.Join(", ", TrackerSyncUserConfiguration.UndoWindowChoices)} minutes.");
+        var now = _time.GetUtcNow();
+        DateTimeOffset? liveSince = null;
         _store.Update(user, c =>
         {
+            var wasLive = c.IsLive(oauth.ID);
             if (oauth.ID == TrackerIDs.Anilist)
+            {
                 (c.Enabled, c.DryRun) = (enabled, dryRun);
+                c.UndoWindowMinutes = undoWindowMinutes ?? c.UndoWindowMinutes;
+            }
             else
+            {
                 (c.MalEnabled, c.MalDryRun) = (enabled, dryRun);
+                c.MalUndoWindowMinutes = undoWindowMinutes ?? c.MalUndoWindowMinutes;
+            }
+
+            liveSince = c.UpdateLiveSince(oauth.ID, now, wasLive);
         });
-        _logger.LogInformation("{User} set {Tracker}: sync {Enabled}, dry run {DryRun}.", user.Username, oauth.Name, enabled ? "on" : "off", dryRun ? "on" : "off");
+        _logger.LogInformation("{User} set {Tracker}: sync {Enabled}, dry run {DryRun}{Undo}; {Live}.", user.Username, oauth.Name, enabled ? "on" : "off", dryRun ? "on" : "off", undoWindowMinutes is { } m ? $", undo window {(m is 0 ? "off" : m + " minutes")}" : string.Empty, liveSince is { } since ? $"live since {since:u}" : "not live");
     }
 
     /// <summary>
@@ -266,8 +298,8 @@ public sealed class ConnectService
         {
             var configured = config.CredentialsFor(oauth.ID).IsSet;
             result.Add(oauth.ID == TrackerIDs.Anilist
-                ? new(oauth.ID, oauth.Name, configured, !string.IsNullOrWhiteSpace(settings.AccessToken), settings.AnilistName, settings.Enabled, settings.DryRun, null, null)
-                : new(oauth.ID, oauth.Name, configured, !string.IsNullOrWhiteSpace(settings.MalAccessToken) || !string.IsNullOrWhiteSpace(settings.MalRefreshToken), settings.MalName, settings.MalEnabled, settings.MalDryRun, settings.MalTokenExpiresAt, settings.MalStatus));
+                ? new(oauth.ID, oauth.Name, configured, !string.IsNullOrWhiteSpace(settings.AccessToken), settings.AnilistName, settings.Enabled, settings.DryRun, null, null, settings.LiveSince, settings.UndoWindowMinutes)
+                : new(oauth.ID, oauth.Name, configured, !string.IsNullOrWhiteSpace(settings.MalAccessToken) || !string.IsNullOrWhiteSpace(settings.MalRefreshToken), settings.MalName, settings.MalEnabled, settings.MalDryRun, settings.MalTokenExpiresAt, settings.MalStatus, settings.MalLiveSince, settings.MalUndoWindowMinutes));
         }
 
         return result;

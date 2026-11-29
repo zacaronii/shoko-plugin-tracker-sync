@@ -32,7 +32,9 @@ The same rules apply to both trackers.
   - lower progress;
   - scores, notes, tags or private flags;
   - changes to a completed entry, unless rewatches are on;
-  - unwatches, imports, and favourite, tag or rating changes.
+  - unwatches (except the undo below), imports, and favourite, tag or rating
+    changes;
+  - anything watched before a tracker went live (below).
 - **Rewatches** (off by default, one switch for both trackers). When this is
   on, watching episode 1 of a completed anime again starts a rewatch:
   REPEATING on AniList, "re-watching" (`is_rewatching`) on MyAnimeList.
@@ -40,6 +42,66 @@ The same rules apply to both trackers.
 
 Marking a whole season watched sends one update per tracker. Events for a
 series are gathered for 15 seconds first (this is configurable).
+
+Watched means what Shoko's Web UI shows as watched: the episode has a last
+played time. Shoko's unwatch clears that time but keeps the play count, so a
+play count alone is not a watch.
+
+## Going live never sends the past
+
+Each tracker records when it went **live**: when dry run is turned off (or
+sync turned on, or the tracker connected, with dry run already off). The
+Connect page shows it as **Live since** with the date and time.
+
+A watch from before that moment is never sent live. That includes a watch
+still waiting its few seconds in the queue when you turn dry run off, and a
+dry-run sync that failed and is retried later. The log says:
+
+```
+Skipped AniList for alice: Sousou no Frieren (AniDB 17617) episode 3 is from before live sync was turned on (watched …, live since …).
+```
+
+The watch time is when Shoko reported the watch, or the episode's last played
+time when that is more than a minute older (an old watch reported again, for
+example by a player). Progress itself still counts every watched episode: the
+first live watch of a series sends the whole run, including episodes watched
+before.
+
+This is always on. Turning dry run back on, or sync off, clears the time, and
+going live again records a new one. A tracker that was live before this
+version, or was switched live through the API rather than the Connect page,
+records the time at its next watch, and that watch is sent.
+
+## An unwatch soon after a sent watch undoes it
+
+If you unwatch an episode in Shoko soon after the plugin sent the change its
+watch caused, the plugin undoes that change on that tracker:
+
+- if the plugin created the list entry, the entry is **deleted** (AniList
+  `DeleteMediaListEntry`, MyAnimeList `DELETE /v2/anime/{id}/my_list_status`);
+- otherwise the entry's **status, progress and rewatch count are put back**
+  to what they were just before the change. Dates the change filled in stay.
+
+"Soon" is the **undo window**, set per tracker on the Connect page: Off, 5,
+10 (the default), 30 or 60 minutes, counted from when the change was sent.
+
+How it decides:
+
+- Each sent change remembers the entry as it was before, and which episodes
+  it carried: the watched episode, and every episode its progress step
+  covered (marking 1 to 3 at once is one change that carries all three).
+- Unwatching an episode undoes the latest change that carried it. Watch 1,
+  then 2, then unwatch 2: the entry goes back to progress 1. Unwatch 1 as well
+  and the entry the plugin created is deleted. Unwatching 1 while 2 is still
+  watched also undoes the change for 2, since it was built on the first one.
+- The undo only happens when the entry still shows what the plugin last set.
+  If you changed it on the site in the meantime, it is left alone and logged.
+- Outside the window, or with the window off, an unwatch changes nothing, as
+  before, and the log says why. In dry run, the log says what would be undone.
+- This is the only time the plugin lowers progress, and only back to the
+  recorded state.
+- The sent changes are kept in memory for three hours. A Shoko restart
+  forgets them, so an unwatch after a restart changes nothing.
 
 ## Finding the entry
 
@@ -144,7 +206,7 @@ saved to the user who pressed Connect.
 The Web UI also lists it as a plugin page. Open it while signed in to the Web
 UI, in the same browser, and it signs in with the Web UI's stored session.
 It shows each tracker as connected or not, with **Connect**, **Disconnect**,
-and the two switches below. The tokens are always saved to the user who
+the two switches below, the **Live since** time and the **Undo window**. The tokens are always saved to the user who
 pressed Connect.
 
 ### 5. Each user's settings
@@ -162,6 +224,8 @@ switches.
 | MyAnimeList access and refresh tokens, expiry | | Set by Connect and kept fresh by the plugin. The tokens are masked. |
 | MyAnimeList status | | Why the plugin disconnected MyAnimeList, if it did. |
 | Sync rewatches | off | For both trackers, as above. |
+| AniList: live since, MyAnimeList: live since | | Set by the plugin when the tracker goes live; read-only. |
+| AniList: undo window, MyAnimeList: undo window | 10 minutes | Off, 5, 10, 30 or 60 minutes on the Connect page. |
 
 They are kept in the user's own user configuration, with ID `tracker-sync`.
 Shoko's Web UI has no page for user configurations yet, so use the Connect
@@ -170,7 +234,7 @@ page, or the API:
 ```sh
 curl -X PUT "http://SHOKO:8111/api/v3/User/Current/Configuration/tracker-sync" \
   -H "apikey: USER_API_KEY" -H "Content-Type: application/json" \
-  -d '{"Enabled": true, "DryRun": true, "MalEnabled": true, "MalDryRun": true, "SyncRewatches": false}'
+  -d '{"Enabled": true, "DryRun": true, "MalEnabled": true, "MalDryRun": true, "SyncRewatches": false, "UndoWindowMinutes": 10, "MalUndoWindowMinutes": 10}'
 ```
 
 The plugin's settings also have an AniList-only **Accounts** list, keyed by

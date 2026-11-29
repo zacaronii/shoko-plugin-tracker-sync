@@ -200,6 +200,16 @@ public class TrackerSyncUserConfiguration : AnilistUserSettings, IUserConfigurat
     public const string ID = "tracker-sync";
 
     /// <summary>
+    /// The undo window a new user gets.
+    /// </summary>
+    public const int DefaultUndoWindowMinutes = 10;
+
+    /// <summary>
+    /// The undo windows the Connect page offers, in minutes; 0 is off.
+    /// </summary>
+    public static readonly IReadOnlyList<int> UndoWindowChoices = [0, 5, 10, 30, 60];
+
+    /// <summary>
     /// The AniList account the token belongs to, set by the Connect flow.
     /// </summary>
     [Display(Name = "Connected AniList account")]
@@ -257,9 +267,57 @@ public class TrackerSyncUserConfiguration : AnilistUserSettings, IUserConfigurat
     public string? MalStatus { get; set; }
 
     /// <summary>
+    /// When MyAnimeList sync last went live (enabled, connected, dry run
+    /// off). Nothing watched before it is sent. Set by the plugin.
+    /// </summary>
+    [Display(Name = "MyAnimeList: live since", Description = "When dry run was turned off (or MyAnimeList connected with dry run off). Nothing watched before this is sent.")]
+    [Visibility(DisplayVisibility.ReadOnly)]
+    public DateTimeOffset? MalLiveSince { get; set; }
+
+    /// <summary>
+    /// How many minutes after a sent change an unwatch undoes it on
+    /// MyAnimeList; 0 is off.
+    /// </summary>
+    [Display(Name = "MyAnimeList: undo window (minutes)", Description = "Unwatching an episode this soon after the plugin sent its watch undoes that change on MyAnimeList. 0 turns it off. The Connect page offers 0, 5, 10, 30 and 60.")]
+    [Range(0, 60)]
+    [DefaultValue(DefaultUndoWindowMinutes)]
+    public int MalUndoWindowMinutes { get; set; } = DefaultUndoWindowMinutes;
+
+    /// <summary>
     /// Whether MyAnimeList can be synced: enabled and with a token.
     /// </summary>
     internal bool IsMalActive => MalEnabled && (!string.IsNullOrWhiteSpace(MalAccessToken) || !string.IsNullOrWhiteSpace(MalRefreshToken));
+
+    /// <summary>
+    /// Whether a tracker sends for real: on, connected and not a dry run.
+    /// </summary>
+    internal bool IsLive(string tracker) => tracker == TrackerIDs.Anilist ? IsActive && !DryRun : IsMalActive && !MalDryRun;
+
+    /// <summary>
+    /// A tracker's "live since".
+    /// </summary>
+    internal DateTimeOffset? GetLiveSince(string tracker) => tracker == TrackerIDs.Anilist ? LiveSince : MalLiveSince;
+
+    /// <summary>
+    /// A tracker's undo window in minutes.
+    /// </summary>
+    internal int GetUndoWindowMinutes(string tracker) => tracker == TrackerIDs.Anilist ? UndoWindowMinutes : MalUndoWindowMinutes;
+
+    /// <summary>
+    /// Keeps a tracker's "live since" in step with its switches: set to now
+    /// when it goes live (or is live with none recorded), cleared when it is
+    /// not live. <paramref name="wasLive"/> <c>false</c> forces a new time.
+    /// </summary>
+    /// <returns>The "live since" now in force.</returns>
+    internal DateTimeOffset? UpdateLiveSince(string tracker, DateTimeOffset now, bool wasLive = true)
+    {
+        DateTimeOffset? value = IsLive(tracker) ? (wasLive ? GetLiveSince(tracker) ?? now : now) : null;
+        if (tracker == TrackerIDs.Anilist)
+            LiveSince = value;
+        else
+            MalLiveSince = value;
+        return value;
+    }
 }
 
 /// <summary>
@@ -300,7 +358,29 @@ public abstract class AnilistUserSettings
     public bool SyncRewatches { get; set; }
 
     /// <summary>
+    /// When AniList sync last went live (enabled, connected, dry run off).
+    /// Nothing watched before it is sent. Set by the plugin.
+    /// </summary>
+    [Display(Name = "AniList: live since", Description = "When dry run was turned off (or AniList connected with dry run off). Nothing watched before this is sent.")]
+    [Visibility(DisplayVisibility.ReadOnly)]
+    public DateTimeOffset? LiveSince { get; set; }
+
+    /// <summary>
+    /// How many minutes after a sent change an unwatch undoes it on AniList;
+    /// 0 is off.
+    /// </summary>
+    [Display(Name = "AniList: undo window (minutes)", Description = "Unwatching an episode this soon after the plugin sent its watch undoes that change on AniList. 0 turns it off. The Connect page offers 0, 5, 10, 30 and 60.")]
+    [Range(0, 60)]
+    [DefaultValue(TrackerSyncUserConfiguration.DefaultUndoWindowMinutes)]
+    public int UndoWindowMinutes { get; set; } = TrackerSyncUserConfiguration.DefaultUndoWindowMinutes;
+
+    /// <summary>
     /// Whether the settings can send anything: enabled and with a token.
     /// </summary>
     internal bool IsActive => Enabled && !string.IsNullOrWhiteSpace(AccessToken);
+
+    /// <summary>
+    /// The undo window, from minutes kept in the settings.
+    /// </summary>
+    internal static TimeSpan UndoWindow(int minutes) => TimeSpan.FromMinutes(Math.Clamp(minutes, 0, 60));
 }

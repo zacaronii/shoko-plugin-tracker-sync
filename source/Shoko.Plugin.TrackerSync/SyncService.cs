@@ -25,7 +25,32 @@ public enum SyncOutcome
     DryRun,
     /// <summary>The update was sent.</summary>
     Sent,
+    /// <summary>The watch is from before live sync was turned on for the tracker; nothing was sent.</summary>
+    BeforeLive,
+    /// <summary>An undo was sent: the entry was deleted or put back.</summary>
+    Undone,
+    /// <summary>An undo was not sent: the entry was changed on the tracker since.</summary>
+    LeftAlone,
 }
+
+/// <summary>
+/// A change the plugin sent (or, in a dry run, would have sent) to one
+/// tracker entry, with what the entry was before, so an unwatch can undo it.
+/// </summary>
+/// <param name="MediaID">The tracker's anime ID.</param>
+/// <param name="Prior">The entry before the change; <c>null</c> when the change created it.</param>
+/// <param name="AfterStatus">The status the change left.</param>
+/// <param name="AfterProgress">The progress the change left.</param>
+/// <param name="Episodes">The regular (AniDB) episode numbers whose watch the change carried: the trigger and every episode its progress step covered.</param>
+/// <param name="DryRun">Whether it was only logged.</param>
+public sealed record SentChange(int MediaID, TrackerEntry? Prior, ListStatus? AfterStatus, int AfterProgress, IReadOnlySet<int> Episodes, bool DryRun);
+
+/// <summary>
+/// What a sync did for one target, with the change it made.
+/// </summary>
+/// <param name="Outcome">What happened.</param>
+/// <param name="Change">The change sent or logged, for <see cref="SyncOutcome.Sent"/> and <see cref="SyncOutcome.DryRun"/>.</param>
+public sealed record SyncResult(SyncOutcome Outcome, SentChange? Change = null);
 
 /// <summary>
 /// Syncs one user's watch state of one series to one tracker.
@@ -67,7 +92,7 @@ public sealed class SyncService
     /// <param name="cancellationToken">Stops the sync.</param>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
     public Task<IReadOnlyList<SyncOutcome>> SyncAsync(AnilistUserSettings? settings, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
-        => SyncAccountAsync(settings is { IsActive: true } ? new TrackerAccount(settings.AccessToken!, settings.DryRun, settings.SyncRewatches) : null, username, snapshot, cancellationToken);
+        => SyncAccountAsync(settings is { IsActive: true } ? new TrackerAccount(settings.AccessToken!, settings.DryRun, settings.SyncRewatches, AnilistUserSettings.UndoWindow(settings.UndoWindowMinutes), settings.LiveSince) : null, username, snapshot, cancellationToken);
 
     /// <summary>
     /// Works out and sends (or, in a dry run, logs) the tracker update for
@@ -79,9 +104,29 @@ public sealed class SyncService
     /// <param name="cancellationToken">Stops the sync.</param>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
     public async Task<IReadOnlyList<SyncOutcome>> SyncAccountAsync(TrackerAccount? account, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
+        => [.. (await SyncDetailedAsync(account, username, snapshot, cancellationToken).ConfigureAwait(false)).Select(r => r.Outcome)];
+
+    /// <summary>
+    /// Works out and sends (or, in a dry run, logs) the tracker update for
+    /// the target the triggering episode falls in, and says what changed.
+    /// </summary>
+    /// <param name="account">The user's account on this tracker; <c>null</c> when they have none active.</param>
+    /// <param name="username">The Shoko username, for the log.</param>
+    /// <param name="snapshot">What the user has watched of the series.</param>
+    /// <param name="cancellationToken">Stops the sync.</param>
+    /// <exception cref="TrackerException">A tracker request failed.</exception>
+    public async Task<IReadOnlyList<SyncResult>> SyncDetailedAsync(TrackerAccount? account, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken)
     {
         if (account is null || string.IsNullOrWhiteSpace(account.Token))
-            return [SyncOutcome.Inactive];
+            return [new(SyncOutcome.Inactive)];
+
+        // Going live never sends the past: a watch (or a queued or retried one)
+        // from before live sync was turned on stays a dry-run matter.
+        if (!account.DryRun && account.LiveSince is { } liveSince && snapshot.WatchedAt is { } watchedAt && watchedAt < liveSince)
+        {
+            _logger.LogInformation("Skipped {Tracker} for {User}: {Series} (AniDB {AnidbID}) episode {Episode} is from before live sync was turned on (watched {WatchedAt:u}, live since {LiveSince:u}).", _client.Name, username, snapshot.SeriesName, snapshot.AnidbAnimeID, snapshot.TriggerEpisodeNumber, watchedAt, liveSince);
+            return [new(SyncOutcome.BeforeLive)];
+        }
 
         var config = _config();
         var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, cancellationToken).ConfigureAwait(false);
@@ -93,18 +138,18 @@ public sealed class SyncService
         if (targets.Count is 0)
         {
             _logger.LogInformation("No {Tracker} entry found for {Series} (AniDB {AnidbID}) episode {Episode}; nothing sent for {User}.", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, snapshot.TriggerEpisodeNumber, username);
-            return [SyncOutcome.NoTarget];
+            return [new(SyncOutcome.NoTarget)];
         }
 
         var token = account.Token;
-        var outcomes = new List<SyncOutcome>();
+        var results = new List<SyncResult>();
         foreach (var target in targets)
         {
             var media = await _client.GetMediaAsync(token, target.MediaID, cancellationToken).ConfigureAwait(false);
             if (media is null)
             {
                 _logger.LogWarning("{Tracker} has no anime {MediaID}, mapped from {Series} (AniDB {AnidbID}).", _client.Name, target.MediaID, snapshot.SeriesName, snapshot.AnidbAnimeID);
-                outcomes.Add(SyncOutcome.NotOnTracker);
+                results.Add(new(SyncOutcome.NotOnTracker));
                 continue;
             }
 
@@ -112,23 +157,104 @@ public sealed class SyncService
             if (update is null)
             {
                 _logger.LogDebug("{Tracker} {MediaID} is up to date for {User} ({Series}).", _client.Name, target.MediaID, username, snapshot.SeriesName);
-                outcomes.Add(SyncOutcome.UpToDate);
+                results.Add(new(SyncOutcome.UpToDate));
                 continue;
             }
 
+            var change = Change(media, target, snapshot, update, account.DryRun);
             if (account.DryRun)
             {
                 _logger.LogInformation("Dry run for {User}: would send {Tracker} update ({Update}) for {Series} (AniDB {AnidbID}); it has {Current}.", username, _client.Name, update, snapshot.SeriesName, snapshot.AnidbAnimeID, Describe(media));
-                outcomes.Add(SyncOutcome.DryRun);
+                results.Add(new(SyncOutcome.DryRun, change));
                 continue;
             }
 
             await _client.SaveEntryAsync(token, update, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("Sent {Tracker} update for {User}: ({Update}) for {Series} (AniDB {AnidbID}); it had {Current}.", _client.Name, username, update, snapshot.SeriesName, snapshot.AnidbAnimeID, Describe(media));
-            outcomes.Add(SyncOutcome.Sent);
+            results.Add(new(SyncOutcome.Sent, change));
         }
 
-        return outcomes;
+        return results;
+    }
+
+    /// <summary>
+    /// Undoes a change the plugin sent: deletes the entry when the change
+    /// created it, else puts its status, progress and rewatch count back to
+    /// what they were before. Only when the entry still shows what the
+    /// plugin last set, so an edit made on the tracker since is never
+    /// overwritten. This is the one place progress is lowered.
+    /// </summary>
+    /// <param name="account">The user's account on this tracker.</param>
+    /// <param name="username">The Shoko username, for the log.</param>
+    /// <param name="seriesName">The series, for the log.</param>
+    /// <param name="episodeNumber">The unwatched episode, for the log.</param>
+    /// <param name="change">The change to undo.</param>
+    /// <param name="expectedStatus">The status the plugin last set on the entry.</param>
+    /// <param name="expectedProgress">The progress the plugin last set on the entry.</param>
+    /// <param name="cancellationToken">Stops the undo.</param>
+    /// <exception cref="TrackerException">A tracker request failed.</exception>
+    public async Task<SyncOutcome> UndoAsync(TrackerAccount account, string username, string seriesName, int episodeNumber, SentChange change, ListStatus? expectedStatus, int expectedProgress, CancellationToken cancellationToken)
+    {
+        var token = account.Token;
+        var media = await _client.GetMediaAsync(token, change.MediaID, cancellationToken).ConfigureAwait(false);
+        if (media is null)
+        {
+            _logger.LogWarning("Unwatch of {Series} episode {Episode} for {User}: {Tracker} has no anime {MediaID} any more; nothing undone.", seriesName, episodeNumber, username, _client.Name, change.MediaID);
+            return SyncOutcome.NotOnTracker;
+        }
+
+        var current = media.Entry;
+        if (current is null || current.Status != expectedStatus || current.Progress != expectedProgress)
+        {
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} entry {MediaID} was changed since the plugin set it ({Expected}); it has {Current}, so it is left alone.", seriesName, episodeNumber, username, _client.Name, change.MediaID, $"{expectedStatus?.ToString().ToUpperInvariant() ?? "no status"} at {expectedProgress}", Describe(media));
+            return SyncOutcome.LeftAlone;
+        }
+
+        if (change.Prior is null)
+        {
+            await _client.DeleteEntryAsync(token, media, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Undid {Tracker} change for {User}: {Series} episode {Episode} was unwatched, so the list entry the plugin added for {MediaID} was deleted (it had {Current}).", _client.Name, username, seriesName, episodeNumber, change.MediaID, Describe(media));
+            return SyncOutcome.Undone;
+        }
+
+        var restore = RestoreUpdate(change.Prior, current, media.ID);
+        if (restore is null)
+        {
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: {Tracker} {MediaID} already shows {Prior}; nothing to undo.", seriesName, episodeNumber, username, _client.Name, change.MediaID, change.Prior.Describe());
+            return SyncOutcome.UpToDate;
+        }
+
+        await _client.SaveEntryAsync(token, restore, cancellationToken).ConfigureAwait(false);
+        _logger.LogInformation("Undid {Tracker} change for {User}: {Series} episode {Episode} was unwatched, so {MediaID} was put back to {Prior} ({Update}); it had {Current}.", _client.Name, username, seriesName, episodeNumber, change.MediaID, change.Prior.Describe(), restore, Describe(media));
+        return SyncOutcome.Undone;
+    }
+
+    /// <summary>
+    /// The update that puts an entry's status, progress and rewatch count
+    /// back; <c>null</c> when they already match.
+    /// </summary>
+    internal static EntryUpdate? RestoreUpdate(TrackerEntry prior, TrackerEntry current, int mediaID)
+    {
+        ListStatus? status = prior.Status is { } s && s != current.Status ? s : null;
+        int? progress = prior.Progress != current.Progress ? prior.Progress : null;
+        int? repeat = prior.Repeat != current.Repeat ? prior.Repeat : null;
+        return status is null && progress is null && repeat is null ? null : new EntryUpdate(mediaID, Status: status, Progress: progress, Repeat: repeat);
+    }
+
+    private static SentChange Change(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, EntryUpdate update, bool dryRun)
+    {
+        var prior = media.Entry;
+        var before = prior?.Progress ?? 0;
+        var after = update.Progress ?? before;
+        var episodes = new HashSet<int> { snapshot.TriggerEpisodeNumber };
+        foreach (var number in snapshot.Watched.Keys)
+        {
+            var onTracker = target.TargetStart + (number - target.SourceStart);
+            if (target.Contains(number) && onTracker > before && onTracker <= after)
+                episodes.Add(number);
+        }
+
+        return new SentChange(media.ID, prior, update.Status ?? prior?.Status ?? ListStatus.Current, after, episodes, dryRun);
     }
 
     private static string Describe(TrackerMedia media)
