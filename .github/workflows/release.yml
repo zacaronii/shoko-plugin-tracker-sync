@@ -1,0 +1,158 @@
+name: Release
+
+# A pushed tag vX.Y.Z builds the plugin, packs it with shoko-build, creates
+# the GitHub release with the zip, and writes the release entry into
+# manifest.json on the `metadata` branch. That file is the repository URL
+# Shoko reads:
+#   https://raw.githubusercontent.com/<owner>/<repo>/metadata/manifest.json
+#
+# Follows ShokoAnime/Plugin-Template's release workflow, except that it is
+# started by the tag push and creates the release itself, rather than
+# running when a release is published by hand.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+# Two releases at once would race on the metadata branch.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # The published manifest lives on a branch of its own and CI commits
+  # nowhere else. The manifest.json in the work tree is only a stub.
+  METADATA_BRANCH: metadata
+  MANIFEST_PATH: manifest.json
+  PROJECT_DIR: source/Shoko.Plugin.TrackerSync
+  SOLUTION: Shoko.Plugin.TrackerSync.slnx
+  # Spelled out rather than shoko-build's `{name}`, the display name, which
+  # could put a space in the download URL.
+  ARCHIVE: TrackerSync-{tag}-{runtime}.zip
+  ASSET_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # shoko-build keys a manifest entry by <Version> (Directory.Build.props),
+      # not by the tag, so a tag cut without a version bump would rewrite the
+      # previous entry. Also refuse a tag on a commit that is not on main.
+      - name: Check the tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION=$(dotnet msbuild "${PROJECT_DIR}" -getProperty:Version -nologo)
+          if [ "${TAG#v}" != "${VERSION}" ]; then
+            echo "Tag ${TAG} does not match <Version> ${VERSION} in Directory.Build.props." >&2
+            exit 1
+          fi
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "Tag ${TAG} is not on main." >&2
+            exit 1
+          fi
+
+      # No fallback to the stub: the branch is seeded once by hand (see the
+      # README's "Releasing"), and a first run without it stops here, before
+      # anything is built or uploaded.
+      - name: Fetch the live manifest
+        run: |
+          git fetch --no-tags origin "+refs/heads/${METADATA_BRANCH}:refs/remotes/origin/${METADATA_BRANCH}"
+          git show "origin/${METADATA_BRANCH}:${MANIFEST_PATH}" > "${MANIFEST_PATH}"
+
+      # The notes are the annotated tag's message when it has one, else the
+      # version's section of CHANGELOG.md, else its "- **X.Y.Z**:" entry in
+      # the README's "Changes". They are written to a file and never
+      # interpolated into a script.
+      - name: Write the release notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          NOTES="${RUNNER_TEMP}/release-notes.md"
+          # checkout can leave an annotated tag as a lightweight one.
+          git fetch --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"
+          : > "${NOTES}"
+          if [ "$(git cat-file -t "${TAG}")" = "tag" ]; then
+            git tag -l --format='%(contents)' "${TAG}" | sed '/^-----BEGIN PGP SIGNATURE-----/,$d' > "${NOTES}"
+          fi
+          if [ ! -s "${NOTES}" ] && [ -f CHANGELOG.md ]; then
+            awk -v v="## ${VERSION}" '$0 == v {on=1; next} on && /^## / {exit} on' CHANGELOG.md > "${NOTES}"
+          fi
+          if [ ! -s "${NOTES}" ]; then
+            awk -v v="- **${VERSION}**:" 'index($0, v) == 1 {on=1; sub(/^- \*\*[^*]*\*\*: */, ""); print; next} on && /^(- |#|$)/ {exit} on {sub(/^ +/, ""); print}' README.md > "${NOTES}"
+          fi
+          # Trim leading and trailing blank lines.
+          sed -i -e '/./,$!d' -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' "${NOTES}"
+          cat "${NOTES}"
+
+      - name: Build
+        run: dotnet build "${SOLUTION}" --configuration Release
+
+      - name: Test
+        run: dotnet test "${SOLUTION}" --configuration Release --no-build
+      # Pinned in .config/dotnet-tools.json, so a release's packaging does
+      # not depend on whichever shoko-build is newest on the day.
+      - name: Restore the build tool
+        run: dotnet tool restore
+
+      # shoko-build builds the project, packs its whole output folder
+      # (runtime `any`: no runtime identifier), and writes the release entry
+      # into the live manifest with the abstraction version, the sha256
+      # checksum and the packed and unpacked sizes. Its own flags go before
+      # the bare `--`; `-p` before it is --prune.
+      - name: Build and package
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          dotnet shoko-build \
+            --configuration Release \
+            --channel Stable \
+            --tag "${GITHUB_REF_NAME}" \
+            --release-notes-path "${RUNNER_TEMP}/release-notes.md" \
+            --manifest "${GITHUB_WORKSPACE}/${MANIFEST_PATH}" \
+            --output "${GITHUB_WORKSPACE}/dist/${ARCHIVE}" \
+            --url "${ASSET_BASE_URL}/{tag}/${ARCHIVE}"
+          ls -l "${GITHUB_WORKSPACE}/dist"
+
+      # A re-run replaces the zip on the existing release; the manifest
+      # written above carries that zip's checksum.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" dist/*.zip --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${TAG}" dist/*.zip \
+              --repo "${GITHUB_REPOSITORY}" \
+              --verify-tag \
+              --title "Tracker Sync ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+          fi
+
+      - name: Commit the manifest on the metadata branch
+        run: |
+          cp "${MANIFEST_PATH}" "${RUNNER_TEMP}/manifest.json"
+          git reset --hard
+          git checkout -B "${METADATA_BRANCH}" "origin/${METADATA_BRANCH}"
+          cp "${RUNNER_TEMP}/manifest.json" "${MANIFEST_PATH}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${MANIFEST_PATH}"
+          if git diff --cached --quiet; then
+            echo "Manifest unchanged; nothing to commit."
+          else
+            git commit -m "ci: update manifest for ${GITHUB_REF_NAME}"
+            git push origin "${METADATA_BRANCH}"
+          fi
