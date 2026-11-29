@@ -304,7 +304,8 @@ internal static class ConnectPages
           <p id="who" class="muted">Loading…</p>
           <div id="trackers"></div>
           <form class="card" id="clients" hidden>
-            <h2>API clients</h2>
+            <details id="clientsDetails" open>
+            <summary id="clientsSummary"><strong>API clients</strong></summary>
             <p class="muted">Each site needs an app of yours, made once. Give it this redirect URL:</p>
             <p><code id="callbackAdmin"></code> <button type="button" id="copyCallback">Copy</button></p>
             <p class="muted">AniList: <a href="https://anilist.co/settings/developer" target="_blank" rel="noopener noreferrer">open AniList's developer page</a>, choose Create New Client, paste the redirect URL, then copy the ID and secret below.<br>
@@ -316,6 +317,7 @@ internal static class ConnectPages
             <label class="field"><span>MyAnimeList client secret</span><input id="malSecret" type="password" autocomplete="new-password"></label>
             <label class="field"><span>Callback base address (the address you open Shoko on, e.g. https://shoko.example.com)</span><input id="callbackBase" autocomplete="off"></label>
             <button type="submit" class="primary">Save</button> <span id="clientsSaved" class="ok" hidden>Saved.</span>
+            </details>
           </form>
           <div class="card muted" id="help" hidden>
             <p>Each tracker needs an API client whose redirect URL is exactly:</p>
@@ -396,7 +398,21 @@ internal static class ConnectPages
               if (get("Connected")) { var d = el("button", "Disconnect"); d.addEventListener("click", function () { disconnect(get("Tracker")); }); card.appendChild(d); }
               list.appendChild(card);
             });
+            fitFrame();
           }
+          var clientsShownOnce = false;
+          // Shoko's Web UI shows this page in a fixed-size frame of the same site; grow the
+          // frame to the page so only the Web UI scrolls. Falls back to scrolling if that fails.
+          function fitFrame() {
+            try {
+              var f = window.frameElement;
+              if (!f) return;
+              f.style.height = Math.ceil(document.documentElement.scrollHeight) + "px";
+              document.documentElement.style.overflow = "hidden";
+            } catch (e) {}
+          }
+          try { new ResizeObserver(fitFrame).observe(document.body); } catch (e) {}
+          document.getElementById("clientsDetails").addEventListener("toggle", fitFrame);
           function loadClients() {
             fetch(base + "/clients", { headers: { "apikey": key, "Accept": "application/json" }, credentials: "same-origin" }).then(function (r) {
               if (!r.ok) return null;
@@ -412,6 +428,11 @@ internal static class ConnectPages
               cb.value = g("CallbackBaseUrl") || "";
               if (!cb.value && location.protocol === "https:") cb.placeholder = location.origin;
               document.getElementById("clients").hidden = false;
+              var ready = g("AnilistClientID") && g("AnilistSecretSet") && g("MalClientID") && g("MalSecretSet");
+              document.getElementById("clientsSummary").innerHTML = ready ? "<strong>API clients</strong> <span class=\"muted\">saved (click to edit)</span>" : "<strong>API clients</strong>";
+              if (ready && !clientsShownOnce) document.getElementById("clientsDetails").open = false;
+              clientsShownOnce = true;
+              fitFrame();
             }).catch(function () { document.getElementById("help").hidden = false; });
           }
           document.getElementById("copyCallback").addEventListener("click", function () {
