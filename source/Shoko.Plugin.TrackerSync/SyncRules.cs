@@ -311,10 +311,15 @@ public static class EntryGuard
         var total = media.Episodes is > 0 ? media.Episodes : null;
 
         var status = update.Status;
-        if (status is ListStatus.Completed && media.Airing)
-            status = null;
+        // Still airing: not completed. A new entry is added as watching instead.
+        var notCompleted = status is ListStatus.Completed && media.Airing;
+        if (notCompleted)
+            status = entry is null ? ListStatus.Current : null;
         if (status is { } to && !StatusMayMove(entry?.Status, entry is null, to))
             status = null;
+        // A new entry never goes out without a status of its own (a tracker would pick a default).
+        if (entry is null && status is null)
+            return null;
 
         var progress = update.Progress;
         if (progress is { } p)
@@ -331,9 +336,9 @@ public static class EntryGuard
         var isPrivate = entry is null && update.Private is true ? update.Private : null;
         var repeat = update.Repeat is { } r && (entry is null ? r >= 0 : r > entry.Repeat) ? update.Repeat : null;
         var started = update.StartedAt is { IsEmpty: false } && (entry is null || entry.StartedAt.IsEmpty) ? update.StartedAt : null;
-        var completed = update.CompletedAt is { IsEmpty: false } && (entry is null || entry.CompletedAt.IsEmpty) ? update.CompletedAt : null;
+        var completed = !notCompleted && update.CompletedAt is { IsEmpty: false } && (entry is null || entry.CompletedAt.IsEmpty) ? update.CompletedAt : null;
 
-        // A new entry needs a status of its own; an existing one needs something to change.
+        // An existing entry needs something to change.
         if (status is null && progress is null && repeat is null && started is null && completed is null)
             return null;
         return update with { Status = status, Progress = progress, Repeat = repeat, StartedAt = started, CompletedAt = completed, Private = isPrivate };

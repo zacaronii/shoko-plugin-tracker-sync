@@ -49,6 +49,70 @@ public class GuardTests
     }
 
     [Fact]
+    public void NewEntry_CompletedWhileAiring_IsAddedAsWatching_WithoutACompletionDate()
+    {
+        var airing = new TrackerMedia(7, 12, null, Airing: true);
+        var update = EntryGuard.Apply(airing, new EntryUpdate(7, Status: ListStatus.Completed, Progress: 12, StartedAt: Day1, CompletedAt: Day2));
+        Assert.Equal((ListStatus.Current, 12, Day1), (update!.Status, update.Progress, update.StartedAt));
+        Assert.Null(update.CompletedAt);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(ListStatus.Planning)]
+    [InlineData(ListStatus.Paused)]
+    [InlineData(ListStatus.Repeating)]
+    public void NewEntry_NeverGoesOutWithoutAStatus(ListStatus? status)
+        => Assert.Null(EntryGuard.Apply(new TrackerMedia(7, 12, null), new EntryUpdate(7, Status: status, Progress: 3, StartedAt: Day1)));
+
+    private static EntryUpdate? CompletesNew(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, PlanOptions options)
+        => new(media.ID, Status: ListStatus.Completed, Progress: 3, CompletedAt: Day2);
+
+    private static EntryUpdate? NoStatus(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, PlanOptions options)
+        => new(media.ID, Progress: 3);
+
+    [Fact]
+    public async Task Anilist_NewAiringEntry_PlannedCompleted_IsAddedAsCurrent_AndNeverWithoutAStatus()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 3, MediaStatus = "RELEASING" };
+        var mappings = new FakeMappings(new() { [10] = [MappingTarget.Identity(100)] });
+        var account = new TrackerAccount(FakeAnilist.Token, false, false);
+        var sync = new SyncService(client, mappings, () => new TrackerSyncConfiguration(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance) { Planner = CompletesNew };
+
+        Assert.Equal([SyncOutcome.Sent], await sync.SyncAccountAsync(account, "user", Make.Snapshot(10, [1, 2, 3], 3), TestContext.Current.CancellationToken));
+        var variables = Assert.Single(fake.Mutations)["variables"]!.AsObject();
+        Assert.Equal("CURRENT", variables["status"]!.GetValue<string>());
+        Assert.False(variables.ContainsKey("completedAt"));
+
+        fake.Media[200] = new() { Episodes = 3 };
+        var none = new SyncService(client, new FakeMappings(new() { [20] = [MappingTarget.Identity(200)] }), () => new TrackerSyncConfiguration(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance) { Planner = NoStatus };
+        Assert.Equal([SyncOutcome.UpToDate], await none.SyncAccountAsync(account, "user", Make.Snapshot(20, [1, 2, 3], 3), TestContext.Current.CancellationToken));
+        Assert.Single(fake.Mutations);
+    }
+
+    [Fact]
+    public async Task Mal_NewAiringEntry_PlannedCompleted_IsAddedAsWatching_AndNeverWithoutAStatus()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 3, AiringStatus = "currently_airing" };
+        var mappings = new ProviderMappings(new() { [TrackerIDs.MyAnimeList] = new() { [10] = [MappingTarget.Identity(5100)], [20] = [MappingTarget.Identity(5200)] } });
+        var account = new TrackerAccount(FakeMal.Token, false, false);
+        var sync = new SyncService(client, mappings, () => new TrackerSyncConfiguration(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance) { Planner = CompletesNew };
+
+        Assert.Equal([SyncOutcome.Sent], await sync.SyncAccountAsync(account, "user", Make.Snapshot(10, [1, 2, 3], 3), TestContext.Current.CancellationToken));
+        var patch = Assert.Single(fake.Patches);
+        Assert.Equal("watching", patch.Form["status"]);
+        Assert.False(patch.Form.ContainsKey("finish_date"));
+        Assert.Equal(("watching", 3), (fake.Media[5100].Status, fake.Media[5100].Watched));
+
+        fake.Media[5200] = new() { Episodes = 3 };
+        var none = new SyncService(client, mappings, () => new TrackerSyncConfiguration(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance) { Planner = NoStatus };
+        Assert.Equal([SyncOutcome.UpToDate], await none.SyncAccountAsync(account, "user", Make.Snapshot(20, [1, 2, 3], 3), TestContext.Current.CancellationToken));
+        Assert.Single(fake.Patches);
+    }
+
+    [Fact]
     public void Progress_IsClampedToTheCount()
         => Assert.Equal(12, EntryGuard.Apply(Media(ListStatus.Current, 5), new EntryUpdate(7, Progress: 40))!.Progress);
 
