@@ -21,6 +21,8 @@ internal sealed class FakeAnilist : HttpMessageHandler
         public int Progress { get; set; }
         public int Repeat { get; set; }
         public bool HasEntry => Status is not null;
+        /// <summary>AniList's Media.status: FINISHED, RELEASING, ...</summary>
+        public string MediaStatus { get; set; } = "FINISHED";
         public int EntryID { get; set; }
     }
 
@@ -100,7 +102,7 @@ internal sealed class FakeAnilist : HttpMessageHandler
             ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{"year":null,"month":null,"day":null},"completedAt":{"year":null,"month":null,"day":null}}"""
             : "null";
         var episodes = media.Episodes?.ToString() ?? "null";
-        return Json("{\"data\":{\"Media\":{\"id\":" + mediaID + ",\"episodes\":" + episodes + ",\"mediaListEntry\":" + entry + "}}}");
+        return Json("{\"data\":{\"Media\":{\"id\":" + mediaID + ",\"episodes\":" + episodes + ",\"status\":\"" + media.MediaStatus + "\",\"mediaListEntry\":" + entry + "}}}");
     }
 
     public static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)

@@ -44,7 +44,7 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
     /// <summary>The name of the <see cref="HttpClient"/> used.</summary>
     public const string HttpClientName = "tracker-sync-mal";
 
-    internal const string MediaFields = "id,num_episodes,my_list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date}";
+    internal const string MediaFields = "id,num_episodes,status,my_list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date}";
 
     private readonly Func<HttpClient> _http;
 
@@ -91,7 +91,8 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 ParseDate(Str(list["finish_date"])));
         }
 
-        return new TrackerMedia(Int(anime["id"]) ?? mediaID, episodes is > 0 ? episodes : null, entry);
+        var airing = Str(anime["status"]) is "currently_airing" or "not_yet_aired";
+        return new TrackerMedia(Int(anime["id"]) ?? mediaID, episodes is > 0 ? episodes : null, entry, airing);
     }
 
     /// <inheritdoc/>

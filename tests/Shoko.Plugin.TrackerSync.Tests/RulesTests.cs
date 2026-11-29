@@ -100,6 +100,28 @@ public class StatusTests
     }
 
     [Fact]
+    public void StillAiring_NeverCompletes_EvenAtTheKnownCount()
+    {
+        var media = new TrackerMedia(500, 12, new TrackerEntry(ListStatus.Current, 11, 0, FuzzyDate.None, FuzzyDate.None), Airing: true);
+        var update = SyncRules.Plan(media, Whole, Make.Snapshot(1, Enumerable.Range(1, 12), 12), false);
+        Assert.Null(update!.Status);
+        Assert.Equal(12, update.Progress);
+        Assert.Null(update.CompletedAt);
+    }
+
+    [Fact]
+    public void IdentityTarget_ProgressIsClampedToTheEpisodeCount()
+    {
+        // AniDB lists 13 episodes, the tracker 12.
+        var update = SyncRules.Plan(Media(12, ListStatus.Current, 11), Whole, Make.Snapshot(1, Enumerable.Range(1, 13), 13), false);
+        Assert.Equal(12, update!.Progress);
+        Assert.Equal(ListStatus.Completed, update.Status);
+        var atCount = SyncRules.Plan(Media(12, ListStatus.Current, 12), Whole, Make.Snapshot(1, Enumerable.Range(1, 13), 13), false);
+        Assert.Null(atCount!.Progress);
+        Assert.Equal(ListStatus.Completed, atCount.Status);
+    }
+
+    [Fact]
     public void UnknownEpisodeCount_NeverCompletes()
     {
         var update = SyncRules.Plan(Media(null, ListStatus.Current, 99), Whole, Make.Snapshot(1, Enumerable.Range(1, 100), 100), false);

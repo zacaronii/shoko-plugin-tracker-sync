@@ -61,7 +61,11 @@ public sealed record TrackerEntry(ListStatus? Status, int Progress, int Repeat, 
 /// <summary>
 /// An anime on a tracker, with its episode count and the token owner's entry, if any.
 /// </summary>
-public sealed record TrackerMedia(int ID, int? Episodes, TrackerEntry? Entry);
+/// <param name="ID">The tracker's anime ID.</param>
+/// <param name="Episodes">The episode count, when known.</param>
+/// <param name="Entry">The token owner's list entry.</param>
+/// <param name="Airing">Whether the anime is still airing or not yet aired (AniList RELEASING or NOT_YET_RELEASED, MyAnimeList currently_airing or not_yet_aired); such an entry is never set completed.</param>
+public sealed record TrackerMedia(int ID, int? Episodes, TrackerEntry? Entry, bool Airing = false);
 
 /// <summary>
 /// The fields to set on a list entry; <c>null</c> fields are left alone. There

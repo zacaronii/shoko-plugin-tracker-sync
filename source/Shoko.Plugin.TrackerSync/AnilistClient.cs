@@ -56,6 +56,7 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
           Media(id: $id, type: ANIME) {
             id
             episodes
+            status
             mediaListEntry {
               id
               status
@@ -136,7 +137,8 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                 ParseDate(e["completedAt"]),
                 e["id"]?.GetValue<int?>())
             : null;
-        return new TrackerMedia(media["id"]?.GetValue<int>() ?? mediaID, media["episodes"]?.GetValue<int?>(), entry);
+        var airing = media["status"]?.GetValue<string>() is "RELEASING" or "NOT_YET_RELEASED";
+        return new TrackerMedia(media["id"]?.GetValue<int>() ?? mediaID, media["episodes"]?.GetValue<int?>(), entry, airing);
     }
 
     /// <inheritdoc/>

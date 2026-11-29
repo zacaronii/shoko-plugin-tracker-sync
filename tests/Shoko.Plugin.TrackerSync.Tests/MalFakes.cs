@@ -21,6 +21,8 @@ internal sealed class FakeMal : HttpMessageHandler
         public int Watched { get; set; }
         public bool Rewatching { get; set; }
         public int Times { get; set; }
+        /// <summary>MAL's anime status: finished_airing, currently_airing, not_yet_aired.</summary>
+        public string AiringStatus { get; set; } = "finished_airing";
     }
 
     public sealed record Request(HttpMethod Method, Uri Uri, Dictionary<string, string> Form, string? Bearer);
@@ -114,7 +116,7 @@ internal sealed class FakeMal : HttpMessageHandler
         var list = anime.Status is null
             ? ""
             : ",\"my_list_status\":{\"status\":\"" + anime.Status + "\",\"score\":7,\"num_episodes_watched\":" + anime.Watched + ",\"is_rewatching\":" + (anime.Rewatching ? "true" : "false") + ",\"num_times_rewatched\":" + anime.Times + "}";
-        return Json("{\"id\":" + id + ",\"num_episodes\":" + (anime.Episodes ?? 0) + list + "}");
+        return Json("{\"id\":" + id + ",\"num_episodes\":" + (anime.Episodes ?? 0) + ",\"status\":\"" + anime.AiringStatus + "\"" + list + "}");
     }
 
     private HttpResponseMessage Tokens(Dictionary<string, string> form)

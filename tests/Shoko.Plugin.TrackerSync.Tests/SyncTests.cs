@@ -39,6 +39,15 @@ public class SyncServiceTests
     }
 
     [Fact]
+    public async Task Releasing_IsNotCompleted()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 2, MediaStatus = "RELEASING" };
+        await Make.Sync(client, Mappings()).SyncAsync(Make.Settings(), "user", Make.Snapshot(10, [1, 2], 2), TestContext.Current.CancellationToken);
+        Assert.Equal(("CURRENT", 2), (fake.Media[100].Status, fake.Media[100].Progress));
+    }
+
+    [Fact]
     public async Task DryRun_ReadsButSendsNothing()
     {
         var (client, fake) = Make.Client();

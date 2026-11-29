@@ -126,12 +126,15 @@ public static class SyncRules
     public static EntryUpdate? Plan(TrackerMedia media, MappingTarget target, SeriesSnapshot snapshot, bool syncRewatches)
     {
         var inTarget = snapshot.Watched.Where(w => target.Contains(w.Key)).ToList();
-        var progress = ComputeProgress(target, snapshot.Watched.Keys, media.Entry is { Status: not (ListStatus.Completed or ListStatus.Repeating) } counted ? counted.Progress : 0);
-        var triggerEpisode = target.ProgressAt(snapshot.TriggerEpisodeNumber) ?? 0;
+        var total = media.Episodes is > 0 ? media.Episodes : null;
+        // Never past the tracker's episode count (an identity target is open-ended).
+        int Clamp(int value) => total is { } t && value > t ? t : value;
+        var progress = Clamp(ComputeProgress(target, snapshot.Watched.Keys, media.Entry is { Status: not (ListStatus.Completed or ListStatus.Repeating) } counted ? counted.Progress : 0));
+        var triggerEpisode = Clamp(target.ProgressAt(snapshot.TriggerEpisodeNumber) ?? 0);
         var firstWatched = Earliest(inTarget.Select(w => w.Value));
         var lastWatched = Latest(inTarget.Select(w => w.Value));
-        var total = media.Episodes is > 0 ? media.Episodes : null;
-        bool Completes(int value) => total is { } t && value >= t;
+        // Completed only once the anime has finished airing, even when progress reaches the known count.
+        bool Completes(int value) => total is { } t && value >= t && !media.Airing;
 
         var entry = media.Entry;
         if (entry is null)

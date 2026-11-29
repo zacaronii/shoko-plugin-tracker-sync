@@ -91,6 +91,16 @@ public class MalClientTests
     }
 
     [Fact]
+    public async Task CurrentlyAiring_StaysWatching_AtTheKnownCount()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 3, Status = "watching", Watched = 2, AiringStatus = "currently_airing" };
+        await Sync(client, Account(), [1, 2, 3], 3);
+        Assert.Equal(("watching", 3), (fake.Media[5100].Status, fake.Media[5100].Watched));
+        Assert.Contains("status", fake.Requests[0].Uri.Query.Replace("my_list_status", ""));
+    }
+
+    [Fact]
     public async Task OnHold_BecomesWatching_WhenProgressGoesUp()
     {
         var (client, fake) = MalMake.Client();
