@@ -415,6 +415,59 @@ public class QueueTests
     }
 
     [Fact]
+    public async Task PendingAndRetryingJobs_SurviveARestart()
+    {
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "state.json");
+            var config = new TrackerSyncConfiguration { DebounceSeconds = 15 };
+            var shoko = new FakeShoko();
+            var (client, anilist) = Make.Client();
+            anilist.Media[100] = new() { Episodes = 3 };
+            var mappings = new FakeMappings(new() { [10] = [MappingTarget.Identity(100)] });
+            var clock = new ManualClock();
+            shoko.Clock = clock;
+            var own = Make.Settings();
+
+            // A watch still gathering when Shoko stops.
+            var first = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, [SyncQueue.AnilistLane(Make.Sync(client, mappings, config), new MemorySettings(own), () => config, NullLogger.Instance)], clock, NullLogger.Instance, new PluginStateStore(file, NullLogger.Instance));
+            shoko.Watch(11);
+            first.OnEpisodeUserDataSaved(null, shoko.Saved(11));
+            first.SaveState();
+
+            var second = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, [SyncQueue.AnilistLane(Make.Sync(client, mappings, config), new MemorySettings(own), () => config, NullLogger.Instance)], clock, NullLogger.Instance, new PluginStateStore(file, NullLogger.Instance));
+            Assert.Equal(1, second.PendingCount);
+
+            // It fails for a passing reason; the retry is saved too.
+            for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+                anilist.Interjections.Enqueue(() => new HttpResponseMessage(System.Net.HttpStatusCode.BadGateway));
+            clock.Now += TimeSpan.FromSeconds(16);
+            await second.ProcessDueAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(0, anilist.Media[100].Progress);
+
+            var third = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, [SyncQueue.AnilistLane(Make.Sync(client, mappings, config), new MemorySettings(own), () => config, NullLogger.Instance)], clock, NullLogger.Instance, new PluginStateStore(file, NullLogger.Instance));
+            Assert.Equal(1, third.PendingCount);
+            clock.Now += SyncQueue.RetryDelay;
+            await third.ProcessDueAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(1, anilist.Media[100].Progress);
+            Assert.Equal(0, third.PendingCount);
+            Assert.Equal(0, new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, [], clock, NullLogger.Instance, new PluginStateStore(file, NullLogger.Instance)).PendingCount);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    private sealed class MemorySettings(TrackerSyncUserConfiguration own) : IUserSettingsStore
+    {
+        public TrackerSyncUserConfiguration Load(IUser user) => own;
+
+        public void Update(IUser user, Action<TrackerSyncUserConfiguration> change) => change(own);
+    }
+
+    [Fact]
     public async Task MappingsNotLoaded_IsRetried_NotDropped()
     {
         var config = new TrackerSyncConfiguration { DebounceSeconds = 0 };

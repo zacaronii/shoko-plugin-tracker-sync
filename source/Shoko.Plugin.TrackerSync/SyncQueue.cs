@@ -60,6 +60,9 @@ public sealed record TrackerLanes(IReadOnlyList<TrackerLane> Lanes, PluginStateS
 /// <para>An unwatch undoes the change the plugin sent for that episode, when
 /// it comes within the user's undo window for the tracker. The sent changes
 /// are kept in memory for a few hours, so a restart forgets them.</para>
+/// <para>Jobs still waiting, or waiting for a retry, are saved to the
+/// plugin's data folder (each second when they changed, and on stop) and
+/// picked up again on start, so a restart does not drop a watch.</para>
 /// </remarks>
 public sealed class SyncQueue : BackgroundService
 {
@@ -88,6 +91,11 @@ public sealed class SyncQueue : BackgroundService
     private readonly ILogger _logger;
 
     private readonly PluginStateStore _state;
+
+    // Bumped on every change to _pending; the jobs are saved when it moved.
+    private long _jobsVersion;
+
+    private long _savedJobsVersion;
 
     // UndoEpisodeID: 0 for a watch job of regular episodes (one per series), -1 for one of specials, else the unwatched episode.
     private readonly ConcurrentDictionary<(int UserID, int SeriesID, int UndoEpisodeID), Job> _pending = new();
@@ -138,6 +146,13 @@ public sealed class SyncQueue : BackgroundService
     {
         _state = state ?? PluginStateStore.InMemory(logger);
         _userData = userData;
+        foreach (var saved in _state.Jobs)
+        {
+            var job = new Job(saved.UserID, saved.SeriesID, saved.EpisodeID, saved.Due, Math.Max(1, saved.Attempt), saved.Trackers is null ? null : [.. saved.Trackers], saved.EventAt, saved.Undo, saved.Repeats is null ? null : [.. saved.Repeats]);
+            _pending.TryAdd((saved.UserID, saved.SeriesID, saved.Slot), job);
+        }
+
+        _savedJobsVersion = _jobsVersion = 0;
         _users = users;
         _metadata = metadata;
         _config = config;
@@ -271,6 +286,7 @@ public sealed class SyncQueue : BackgroundService
                 // Undo right away: a watch of the same series still waiting is built from Shoko's state when it runs.
                 var undo = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, now, 1, null, now, Undo: true);
                 _pending[(undo.UserID, undo.SeriesID, undo.EpisodeID)] = undo;
+                Interlocked.Increment(ref _jobsVersion);
                 return;
             }
 
@@ -284,6 +300,7 @@ public sealed class SyncQueue : BackgroundService
             repeats = rewatch ? repeats.Add(e.Episode.LocalID) : repeats.Remove(e.Episode.LocalID);
             var job = new Job(e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID, due, 1, null, now, Repeats: repeats);
             _pending[key] = job;
+            Interlocked.Increment(ref _jobsVersion);
         }
         catch (Exception ex)
         {
@@ -303,6 +320,7 @@ public sealed class SyncQueue : BackgroundService
             // Skip it when a newer event replaced it in the meantime.
             if (!_pending.TryRemove(new KeyValuePair<(int, int, int), Job>(key, job)))
                 continue;
+            Interlocked.Increment(ref _jobsVersion);
 
             try
             {
@@ -313,6 +331,7 @@ public sealed class SyncQueue : BackgroundService
                 {
                     var retry = job with { Due = _time.GetUtcNow() + RetryDelay * job.Attempt, Attempt = job.Attempt + 1, Trackers = [.. failed] };
                     _pending.TryAdd(key, retry);
+                    Interlocked.Increment(ref _jobsVersion);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -331,7 +350,36 @@ public sealed class SyncQueue : BackgroundService
     /// <summary>
     /// Writes what is kept between restarts, when it changed.
     /// </summary>
-    internal void SaveState() => _state.Flush();
+    internal void SaveState()
+    {
+        try
+        {
+            var version = Interlocked.Read(ref _jobsVersion);
+            if (version != Interlocked.Read(ref _savedJobsVersion))
+            {
+                _state.SetJobs(_pending.Select(p => new SavedJob
+                {
+                    UserID = p.Value.UserID,
+                    SeriesID = p.Value.SeriesID,
+                    EpisodeID = p.Value.EpisodeID,
+                    Slot = p.Key.UndoEpisodeID,
+                    Due = p.Value.Due,
+                    Attempt = p.Value.Attempt,
+                    Trackers = p.Value.Trackers is null ? null : [.. p.Value.Trackers],
+                    EventAt = p.Value.EventAt,
+                    Undo = p.Value.Undo,
+                    Repeats = p.Value.Repeats is null ? null : [.. p.Value.Repeats],
+                }));
+                Interlocked.Exchange(ref _savedJobsVersion, version);
+            }
+
+            _state.Flush();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Unable to save the Tracker Sync queue.");
+        }
+    }
 
     /// <summary>
     /// Syncs one job to each of its trackers the user has on.
