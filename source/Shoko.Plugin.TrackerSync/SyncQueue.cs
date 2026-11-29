@@ -27,12 +27,14 @@ namespace Shoko.Plugin.TrackerSync;
 /// <param name="Account">The user's account, with a usable token; <c>null</c> when they have none.</param>
 /// <param name="ForceRefresh">Gets a new token after the tracker refused one; <c>null</c> when the tracker cannot refresh.</param>
 /// <param name="MarkLive">The user's "live since" on the tracker, recording the given time when the tracker is live with none recorded; <c>null</c> when it is not live. A lane without it has no cutoff.</param>
+/// <param name="TokenRefused">Marks the user's account disconnected (reconnect needed) after the tracker refused its token for good; <c>null</c> when the lane handles that itself.</param>
 public sealed record TrackerLane(
     SyncService Sync,
     Func<IUser, bool> IsActive,
     Func<IUser, CancellationToken, Task<TrackerAccount?>> Account,
     Func<IUser, CancellationToken, Task<TrackerAccount?>>? ForceRefresh = null,
-    Func<IUser, DateTimeOffset, DateTimeOffset?>? MarkLive = null
+    Func<IUser, DateTimeOffset, DateTimeOffset?>? MarkLive = null,
+    Action<IUser, string>? TokenRefused = null
 )
 {
     /// <summary>The tracker's ID.</summary>
@@ -179,11 +181,31 @@ public sealed class SyncQueue : BackgroundService
             return null;
         }
 
+        void TokenRefused(IUser user, string reason)
+        {
+            var own = Own(user);
+            if (own is null || string.IsNullOrWhiteSpace(own.AccessToken))
+            {
+                logger.LogWarning("AniList refused the token of {User} from the plugin's Accounts list: {Reason} Replace it there.", user.Username, reason);
+                return;
+            }
+
+            // Like MyAnimeList: the token is cleared and the Connect page says to connect again.
+            store.Update(user, c =>
+            {
+                c.AccessToken = null;
+                c.AnilistStatus = $"Reconnect needed ({DateTimeOffset.UtcNow:u}): {reason}";
+                c.UpdateLiveSince(TrackerIDs.Anilist, DateTimeOffset.UtcNow);
+            });
+            logger.LogWarning("AniList is disconnected for {User}: {Reason}", user.Username, reason);
+        }
+
         return new TrackerLane(
             sync,
             user => Settings(user) is { IsActive: true },
             (user, _) => Task.FromResult(Settings(user) is { IsActive: true } s ? s.ToAnilistAccount(null) : null),
-            MarkLive: MarkLive
+            MarkLive: MarkLive,
+            TokenRefused: TokenRefused
         );
     }
 
@@ -355,6 +377,11 @@ public sealed class SyncQueue : BackgroundService
                         Remember(new SentRecord(job.UserID, lane.ID, job.SeriesID, change, _time.GetUtcNow(), 0, snapshot.Scope));
                 }
             }
+            catch (TrackerAuthException ex) when (lane.TokenRefused is not null)
+            {
+                _logger.LogWarning("{Tracker} sync for user {UserID}, series {SeriesID} failed: {Message}", name, job.UserID, job.SeriesID, ex.Message);
+                RefuseToken(lane, user, ex.Message);
+            }
             catch (TrackerException ex) when (ex.IsTransient && job.Attempt < MaxAttempts)
             {
                 _logger.LogWarning("{Tracker} sync for user {UserID}, series {SeriesID} failed ({Message}); trying again in {Delay}.", name, job.UserID, job.SeriesID, ex.Message, RetryDelay * job.Attempt);
@@ -418,6 +445,11 @@ public sealed class SyncQueue : BackgroundService
                     if (account is not null)
                         await UndoOnLaneAsync(lane, account, user, job, seriesName, number, scope, watchedState, cancellationToken).ConfigureAwait(false);
                 }
+            }
+            catch (TrackerAuthException ex) when (lane.TokenRefused is not null)
+            {
+                _logger.LogWarning("{Tracker} undo for user {UserID}, series {SeriesID} failed: {Message}", name, job.UserID, job.SeriesID, ex.Message);
+                RefuseToken(lane, user, ex.Message);
             }
             catch (TrackerException ex) when (ex.IsTransient && job.Attempt < MaxAttempts)
             {
@@ -502,6 +534,18 @@ public sealed class SyncQueue : BackgroundService
                 lock (_sentLock)
                     _sent.RemoveAll(r => laterOrSame.Contains(r));
             }
+        }
+    }
+
+    private void RefuseToken(TrackerLane lane, IUser user, string reason)
+    {
+        try
+        {
+            lane.TokenRefused!(user, reason);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Unable to mark {Tracker} disconnected for {User}.", lane.Sync.Tracker.Name, user.Username);
         }
     }
 

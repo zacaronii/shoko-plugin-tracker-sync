@@ -282,12 +282,12 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                     if (notFoundIsNull && statuses.Contains(404))
                         return null;
                     if (status is HttpStatusCode.Unauthorized || statuses.Contains(401) || messages.Contains("Invalid token", StringComparison.OrdinalIgnoreCase))
-                        throw new TrackerException("AniList refused the access token; it may have expired. Connect again.", isTransient: false);
+                        throw new TrackerAuthException("AniList refused the access token; it may have expired. Connect again.");
                     throw new TrackerException($"AniList answered with an error: {messages}", isTransient: false);
                 }
 
                 if (status is HttpStatusCode.Unauthorized)
-                    throw new TrackerException("AniList refused the access token; it may have expired. Connect again.", isTransient: false);
+                    throw new TrackerAuthException("AniList refused the access token; it may have expired. Connect again.");
                 if (!response.IsSuccessStatusCode)
                     throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: false);
 

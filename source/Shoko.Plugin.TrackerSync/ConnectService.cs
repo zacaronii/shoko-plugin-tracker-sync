@@ -204,6 +204,7 @@ public sealed class ConnectService
             {
                 c.AccessToken = tokens.AccessToken;
                 c.AnilistName = name;
+                c.AnilistStatus = null;
                 c.Enabled = true;
             }
             else
@@ -236,6 +237,7 @@ public sealed class ConnectService
             {
                 c.AccessToken = null;
                 c.AnilistName = null;
+                c.AnilistStatus = null;
                 c.Enabled = false;
             }
             else
@@ -298,7 +300,7 @@ public sealed class ConnectService
         {
             var configured = config.CredentialsFor(oauth.ID).IsSet;
             result.Add(oauth.ID == TrackerIDs.Anilist
-                ? new(oauth.ID, oauth.Name, configured, !string.IsNullOrWhiteSpace(settings.AccessToken), settings.AnilistName, settings.Enabled, settings.DryRun, null, null, settings.LiveSince, settings.UndoWindowMinutes)
+                ? new(oauth.ID, oauth.Name, configured, !string.IsNullOrWhiteSpace(settings.AccessToken), settings.AnilistName, settings.Enabled, settings.DryRun, null, settings.AnilistStatus, settings.LiveSince, settings.UndoWindowMinutes)
                 : new(oauth.ID, oauth.Name, configured, !string.IsNullOrWhiteSpace(settings.MalAccessToken) || !string.IsNullOrWhiteSpace(settings.MalRefreshToken), settings.MalName, settings.MalEnabled, settings.MalDryRun, settings.MalTokenExpiresAt, settings.MalStatus, settings.MalLiveSince, settings.MalUndoWindowMinutes));
         }
 

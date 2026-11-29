@@ -226,6 +226,14 @@ public class TrackerSyncUserConfiguration : AnilistUserSettings, IUserConfigurat
     public string? AnilistName { get; set; }
 
     /// <summary>
+    /// Why AniList was disconnected, when the plugin did it (AniList refused
+    /// the token).
+    /// </summary>
+    [Display(Name = "AniList status")]
+    [Visibility(DisplayVisibility.ReadOnly)]
+    public string? AnilistStatus { get; set; }
+
+    /// <summary>
     /// Whether this user's watches are sent to MyAnimeList.
     /// </summary>
     [Display(Name = "MyAnimeList: enabled")]

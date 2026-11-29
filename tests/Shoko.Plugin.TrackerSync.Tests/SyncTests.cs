@@ -185,7 +185,7 @@ public class SyncServiceTests
         var (client, fake) = Make.Client();
         fake.Media[100] = new() { Episodes = 12 };
 
-        var ex = await Assert.ThrowsAsync<TrackerException>(() => Make.Sync(client, Mappings()).SyncAsync(Make.Settings(token: "wrong"), "user", Make.Snapshot(10, [1], 1), TestContext.Current.CancellationToken));
+        var ex = await Assert.ThrowsAsync<TrackerAuthException>(() => Make.Sync(client, Mappings()).SyncAsync(Make.Settings(token: "wrong"), "user", Make.Snapshot(10, [1], 1), TestContext.Current.CancellationToken));
         Assert.False(ex.IsTransient);
         Assert.Single(fake.Requests);
     }

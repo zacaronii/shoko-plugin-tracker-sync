@@ -437,6 +437,24 @@ public class BothTrackersTests
     }
 
     [Fact]
+    public async Task RefusedAnilistToken_MarksAnilistDisconnected_ReconnectNeeded()
+    {
+        var w = Setup(c => c.AccessToken = "expired-anilist-token");
+        await Watch(w, 11);
+
+        var saved = w.Store.Get(1);
+        Assert.Null(saved.AccessToken);
+        Assert.StartsWith("Reconnect needed", saved.AnilistStatus);
+        Assert.Equal(1, w.Mal.Media[5100].Watched);
+        Assert.Equal(0, w.Queue.PendingCount);
+
+        var connect = new ConnectService([Make.Client().Client], MalMake.Config, w.Store, _ => w.Shoko.User.Object, w.Clock, NullLogger.Instance);
+        var anilist = connect.GetConnections(w.Shoko.User.Object).Single();
+        Assert.False(anilist.Connected);
+        Assert.StartsWith("Reconnect needed", anilist.Status);
+    }
+
+    [Fact]
     public async Task FailedRefresh_DisconnectsMal_AniListCarriesOn()
     {
         var w = Setup(c => c.MalTokenExpiresAt = DateTimeOffset.MinValue);
