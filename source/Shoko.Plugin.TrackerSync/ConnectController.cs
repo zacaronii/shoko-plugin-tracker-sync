@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Shoko.Abstractions.Config;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Services;
 
@@ -20,8 +21,58 @@ namespace Shoko.Plugin.TrackerSync;
 [ApiController]
 [Authorize]
 [Route("api/plugin/tracker-sync/connect")]
-public class ConnectController(ConnectService connect, IUserService users) : ControllerBase
+public class ConnectController(ConnectService connect, IUserService users, ConfigurationProvider<TrackerSyncConfiguration> configuration) : ControllerBase
 {
+    /// <summary>
+    /// The trackers' API clients, for an admin: the client IDs, whether each
+    /// secret is set (never the secret), and the callback base address.
+    /// </summary>
+    [HttpGet("clients")]
+    public ActionResult<ClientSettings> GetClients()
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        if (!user.IsAdmin)
+            return Forbid();
+        var config = configuration.Load();
+        return new ClientSettings
+        {
+            AnilistClientID = config.AnilistClientID,
+            AnilistSecretSet = !string.IsNullOrEmpty(config.AnilistClientSecret),
+            MalClientID = config.MalClientID,
+            MalSecretSet = !string.IsNullOrEmpty(config.MalClientSecret),
+            CallbackBaseUrl = config.CallbackBaseUrl,
+        };
+    }
+
+    /// <summary>
+    /// Saves the trackers' API clients, for an admin. A secret left empty
+    /// keeps the saved one.
+    /// </summary>
+    /// <param name="body">The new values.</param>
+    [HttpPut("clients")]
+    public ActionResult SaveClients([FromBody] ClientSettingsUpdate body)
+    {
+        if (CurrentUser() is not { } user)
+            return Unauthorized();
+        if (!user.IsAdmin)
+            return Forbid();
+        var callback = body.CallbackBaseUrl?.Trim().TrimEnd('/');
+        if (!string.IsNullOrEmpty(callback) && (!Uri.TryCreate(callback, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")))
+            return BadRequest(new ConnectError("The callback base address must be an http or https address, such as https://shoko.example.com."));
+        var config = configuration.Load(copy: true);
+        config.AnilistClientID = body.AnilistClientID?.Trim() ?? string.Empty;
+        config.MalClientID = body.MalClientID?.Trim() ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(body.AnilistClientSecret))
+            config.AnilistClientSecret = body.AnilistClientSecret.Trim();
+        if (!string.IsNullOrWhiteSpace(body.MalClientSecret))
+            config.MalClientSecret = body.MalClientSecret.Trim();
+        config.CallbackBaseUrl = string.IsNullOrEmpty(callback) ? null : callback;
+        if (!configuration.Save(config))
+            return BadRequest(new ConnectError("Shoko refused to save the settings."));
+        return NoContent();
+    }
+
     /// <summary>
     /// The signed-in user's tracker connections, and the callback address to
     /// register at the trackers.
@@ -116,6 +167,44 @@ public class ConnectController(ConnectService connect, IUserService users) : Con
 /// <param name="Trackers">One entry per tracker.</param>
 public sealed record ConnectStatus(string Username, string? CallbackUrl, IReadOnlyList<TrackerConnection> Trackers);
 
+/// <summary>The trackers' API clients, without the secrets.</summary>
+public sealed class ClientSettings
+{
+    /// <summary>AniList client ID.</summary>
+    public string AnilistClientID { get; set; } = string.Empty;
+
+    /// <summary>Whether an AniList secret is saved.</summary>
+    public bool AnilistSecretSet { get; set; }
+
+    /// <summary>MyAnimeList client ID.</summary>
+    public string MalClientID { get; set; } = string.Empty;
+
+    /// <summary>Whether a MyAnimeList secret is saved.</summary>
+    public bool MalSecretSet { get; set; }
+
+    /// <summary>The callback base address, if set.</summary>
+    public string? CallbackBaseUrl { get; set; }
+}
+
+/// <summary>New API client values; an empty secret keeps the saved one.</summary>
+public sealed class ClientSettingsUpdate
+{
+    /// <summary>AniList client ID.</summary>
+    public string? AnilistClientID { get; set; }
+
+    /// <summary>AniList client secret, or empty to keep.</summary>
+    public string? AnilistClientSecret { get; set; }
+
+    /// <summary>MyAnimeList client ID.</summary>
+    public string? MalClientID { get; set; }
+
+    /// <summary>MyAnimeList client secret, or empty to keep.</summary>
+    public string? MalClientSecret { get; set; }
+
+    /// <summary>The callback base address, or empty for the address Shoko was opened on.</summary>
+    public string? CallbackBaseUrl { get; set; }
+}
+
 /// <summary>A tracker's two switches.</summary>
 public sealed class TrackerSwitches
 {
@@ -190,6 +279,10 @@ internal static class ConnectPages
           .ok { color: var(--ok); } .bad { color: var(--bad); }
           button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; margin-right: 8px; }
           button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+          button:disabled { opacity: 0.45; cursor: not-allowed; }
+          .field { display: block; margin: 10px 0; }
+          .field span { display: block; margin-bottom: 4px; }
+          .field input { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
           code { word-break: break-all; }
         </style>
         """;
@@ -208,6 +301,16 @@ internal static class ConnectPages
           <h1>Connect AniList and MyAnimeList</h1>
           <p id="who" class="muted">Loading…</p>
           <div id="trackers"></div>
+          <form class="card" id="clients" hidden>
+            <h2>API clients (admins)</h2>
+            <p class="muted">Create one app at each site with the redirect URL shown below, then paste its ID and secret here. A secret left empty keeps the saved one.</p>
+            <label class="field"><span>AniList client ID</span><input id="anilistId" autocomplete="off"></label>
+            <label class="field"><span>AniList client secret</span><input id="anilistSecret" type="password" autocomplete="new-password"></label>
+            <label class="field"><span>MyAnimeList client ID</span><input id="malId" autocomplete="off"></label>
+            <label class="field"><span>MyAnimeList client secret</span><input id="malSecret" type="password" autocomplete="new-password"></label>
+            <label class="field"><span>Callback base address (the address you open Shoko on, e.g. https://shoko.example.com)</span><input id="callbackBase" autocomplete="off"></label>
+            <button type="submit" class="primary">Save</button> <span id="clientsSaved" class="ok" hidden>Saved.</span>
+          </form>
           <div class="card muted" id="help">
             <p>Each tracker needs an API client whose redirect URL is exactly:</p>
             <p><code id="callback"></code></p>
@@ -240,7 +343,7 @@ internal static class ConnectPages
             var w = window.open("", "_blank");
             call("POST", "/" + id + "/start").then(function (body) {
               var url = body.Url || body.url;
-              if (w) { w.opener = null; w.location.href = url; } else { location.href = url; }
+              if (w) { w.opener = null; w.location.href = url; } else { try { window.top.location.href = url; } catch (e) { location.href = url; } }
             }).catch(function (e) { if (w) w.close(); fail(e.message); });
           }
           function toggle(id, field, label, enabled, dryRun) {
@@ -280,10 +383,44 @@ internal static class ConnectPages
               list.appendChild(card);
             });
           }
+          function loadClients() {
+            fetch(base + "/clients", { headers: { "apikey": key, "Accept": "application/json" }, credentials: "same-origin" }).then(function (r) {
+              if (!r.ok) return null;
+              return r.json();
+            }).then(function (c) {
+              if (!c) return;
+              var g = function (k) { return c[k] !== undefined ? c[k] : c[k.charAt(0).toLowerCase() + k.slice(1)]; };
+              document.getElementById("anilistId").value = g("AnilistClientID") || "";
+              document.getElementById("malId").value = g("MalClientID") || "";
+              document.getElementById("anilistSecret").placeholder = g("AnilistSecretSet") ? "saved (leave empty to keep)" : "";
+              document.getElementById("malSecret").placeholder = g("MalSecretSet") ? "saved (leave empty to keep)" : "";
+              var cb = document.getElementById("callbackBase");
+              cb.value = g("CallbackBaseUrl") || "";
+              if (!cb.value && location.protocol === "https:") cb.placeholder = location.origin;
+              document.getElementById("clients").hidden = false;
+            }).catch(function () {});
+          }
+          document.getElementById("clients").addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            var cb = document.getElementById("callbackBase");
+            var body = {
+              AnilistClientID: document.getElementById("anilistId").value,
+              AnilistClientSecret: document.getElementById("anilistSecret").value,
+              MalClientID: document.getElementById("malId").value,
+              MalClientSecret: document.getElementById("malSecret").value,
+              CallbackBaseUrl: cb.value || cb.placeholder || ""
+            };
+            fetch(base + "/clients", { method: "PUT", headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })
+              .then(function (r) {
+                if (r.ok) { document.getElementById("anilistSecret").value = ""; document.getElementById("malSecret").value = ""; document.getElementById("clientsSaved").hidden = false; document.getElementById("error").hidden = true; load(); loadClients(); return; }
+                return r.json().then(function (b) { throw new Error((b && (b.Message || b.message)) || ("Saving failed: HTTP " + r.status)); }, function () { throw new Error("Saving failed: HTTP " + r.status); });
+              }).catch(function (e) { fail(e.message); });
+          });
           function load() { call("GET", "").then(render).catch(function (e) { document.getElementById("who").textContent = ""; fail(e.message); }); }
           if (!key) { document.getElementById("who").textContent = ""; fail("Open this page from Shoko's Web UI while signed in (or add ?apikey=YOUR_KEY to the address)."); return; }
           window.addEventListener("focus", load);
           load();
+          loadClients();
         })();
         </script>
         </body>

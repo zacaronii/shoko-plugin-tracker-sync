@@ -133,5 +133,5 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
         serviceCollection.AddHostedService<SyncQueue>();
     }
 
-    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.2.1";
+    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.2.2";
 }
