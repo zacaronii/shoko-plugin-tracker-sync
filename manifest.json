@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/ShokoAnime/ShokoServer/master/Shoko.BuildTools/manifest.schema.json",
   "id": "4b9cf8fd-da9c-53bb-96aa-02a9bbdf7666",
   "name": "Tracker Sync",
-  "overview": "Sends each Shoko user's watch progress to their AniList and MyAnimeList lists: progress, watching and completed. Never lowers progress and never touches scores. Connect each tracker with a button.",
+  "overview": "Sends each Shoko user\u0027s watch progress to their AniList and MyAnimeList lists: progress, watching and completed. Never lowers progress and never touches scores. Connect each tracker with a button.",
   "namespace": "tracker-sync",
   "authors": "zacaronii",
   "repository_url": "https://github.com/zacaronii/shoko-plugin-tracker-sync",
@@ -17,5 +17,26 @@
   ],
   "thumbnail_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/main/source/Shoko.Plugin.TrackerSync/Assets/thumbnail.svg",
   "icon_url": "https://raw.githubusercontent.com/zacaronii/shoko-plugin-tracker-sync/main/source/Shoko.Plugin.TrackerSync/Assets/icon.svg",
-  "releases": []
+  "is_meta": false,
+  "releases": [
+    {
+      "version": "0.4.0",
+      "tag": "v0.4.0",
+      "released_at": "2026-11-30T11:17:12.7729054Z",
+      "channel": "Stable",
+      "release_notes": "Tracker Sync 0.4.0: first public release (early; starts off and in dry run)",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/zacaronii/shoko-plugin-tracker-sync/releases/download/v0.4.0/TrackerSync-v0.4.0-any.zip",
+          "checksum": "sha256:fd3cfb03e15160da63b6c71d6a049861085ebba49fb2596861739add7121b9fe",
+          "packed_size": 170344,
+          "unpacked_size": 558904
+        }
+      ]
+    }
+  ]
 }
