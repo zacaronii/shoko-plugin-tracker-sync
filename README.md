@@ -1,10 +1,10 @@
 # Tracker Sync for Shoko
 
 A Shoko Server 6 plugin that sends each Shoko user's watch progress to their
-**AniList** and **MyAnimeList** lists. When a user watches an episode (in the
-Web UI, or in a player that reports to Shoko, such as Jellyfin through
-Shokofin), the plugin updates that anime's progress and status on each
-tracker the user has connected.
+**AniList** and **MyAnimeList** lists. When a user watches an episode in a player that reports to Shoko
+(such as Jellyfin through Shokofin), or marks it watched in the Web UI, the
+plugin updates that anime's progress and status on each tracker the user has
+connected.
 
 It never lowers anything and never touches scores. Every user connects their
 own accounts with a **Connect** button, and each tracker has its own on/off
