@@ -10,6 +10,8 @@ It never lowers anything and never touches scores. Every user connects their
 own accounts with a **Connect** button, and each tracker has its own on/off
 switch and its own dry run, which starts **on**.
 
+**Requires Shoko Server 6.0 or later.** Tested on Shoko Server 6.0.1.
+
 > **Early release.** This plugin is new. It starts off and in dry run: once
 > you turn a tracker's sync on, it only logs what it would send until you
 > turn that tracker's dry run off. Check those dry-run lines in the Shoko log,
