@@ -360,7 +360,7 @@ public class ConnectTests
         return new ConnectController(w.Connect, users.Object, configuration, recent ?? new RecentSyncLog()) { ControllerContext = new() { HttpContext = http } };
     }
 
-    private static DefaultHttpContext Http(string scheme = "http", string host = "192.0.2.10:8111", string? cookie = null)
+    private static DefaultHttpContext Http(string scheme = "http", string host = "192.168.1.10:8111", string? cookie = null)
     {
         var http = new DefaultHttpContext();
         http.Request.Scheme = scheme;
