@@ -285,9 +285,9 @@ public class TrackerSyncUserConfiguration : AnilistUserSettings, IUserConfigurat
 
     /// <summary>
     /// When MyAnimeList sync last went live (enabled, connected, dry run
-    /// off). Nothing watched before it is sent. Set by the plugin.
+    /// off). Only Sync my history sends watches from before it. Set by the plugin.
     /// </summary>
-    [Display(Name = "MyAnimeList: live since", Description = "When dry run was turned off (or MyAnimeList connected with dry run off). Nothing watched before this is sent.")]
+    [Display(Name = "MyAnimeList: live since", Description = "When dry run was turned off (or MyAnimeList connected with dry run off). Watches from before this are sent only by Sync my history.")]
     [Visibility(DisplayVisibility.ReadOnly)]
     public DateTimeOffset? MalLiveSince { get; set; }
 
@@ -399,9 +399,9 @@ public abstract class AnilistUserSettings
 
     /// <summary>
     /// When AniList sync last went live (enabled, connected, dry run off).
-    /// Nothing watched before it is sent. Set by the plugin.
+    /// Only Sync my history sends watches from before it. Set by the plugin.
     /// </summary>
-    [Display(Name = "AniList: live since", Description = "When dry run was turned off (or AniList connected with dry run off). Nothing watched before this is sent.")]
+    [Display(Name = "AniList: live since", Description = "When dry run was turned off (or AniList connected with dry run off). Watches from before this are sent only by Sync my history.")]
     [Visibility(DisplayVisibility.ReadOnly)]
     public DateTimeOffset? LiveSince { get; set; }
 

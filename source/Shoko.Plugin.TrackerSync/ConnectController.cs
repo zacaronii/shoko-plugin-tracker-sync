@@ -501,7 +501,7 @@ internal static class ConnectPages
             if (!get("Enabled")) return el("p", "Not live: sync is off, nothing is sent.", "muted");
             if (get("DryRun")) return el("p", "Not live: dry run is on, nothing is sent.", "muted");
             if (!since) return el("p", "Live: the start time is recorded with the next watch.", "muted");
-            return el("p", "Live since " + new Date(since).toLocaleString() + ". Nothing watched before this is sent.", "muted");
+            return el("p", "Live since " + new Date(since).toLocaleString().replace(/\.$/, "") + ". New watches sync on their own; use Sync my history for older ones.", "muted");
           }
           function send(method, path, body) {
             return fetch(base + path, { method: method, headers: { "apikey": key, "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })

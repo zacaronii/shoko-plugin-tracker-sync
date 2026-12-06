@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The Connect page no longer says nothing before going live is sent, now that
+  Sync my history can send it (and no more double full stop after the time).
+
 ## 0.5.0
 
 - **Sync my history.** A button per tracker on the Connect page (and an API)
