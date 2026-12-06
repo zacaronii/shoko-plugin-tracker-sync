@@ -258,24 +258,36 @@ number of episodes is skipped, never guessed at.
 
 ## Setting it up
 
-**Behind a reverse proxy** (Shoko opened as `https://shoko.example.com`):
-start by setting **Callback base address** to that public address, in the
-Connect page's API clients box (step 4). The plugin then registers and sends
-`https://shoko.example.com/plugin/tracker-sync/callback`, not the address
-Shoko itself sees behind the proxy. Then go on with step 1.
-
 ### 1. The callback address
 
 Both trackers send the browser back to one address on your Shoko server:
 
 ```
-http://SHOKO-ADDRESS:8111/plugin/tracker-sync/callback
+https://shoko.example.com/plugin/tracker-sync/callback
+http://192.168.1.10:8111/plugin/tracker-sync/callback
 ```
 
-`SHOKO-ADDRESS` is the address you open Shoko on, for example a LAN IP or a
-Tailscale name. Each tracker compares this address character for character,
-so use the same host, port and spelling everywhere. The Connect page (step 4)
-shows the exact address Shoko will send.
+It is the address you open Shoko on, followed by
+`/plugin/tracker-sync/callback`. Each tracker compares it character for
+character, so `http` and `https`, the host, the port and the spelling must
+all be the same everywhere. The Connect page (step 4) shows the exact address
+the plugin will send, under **API clients**.
+
+Until you set **Callback base address**, the plugin works it out from the
+page you opened:
+
+- **Behind a reverse proxy** (nearly every install), Shoko itself sees plain
+  http. The plugin reads the proxy's `X-Forwarded-Proto` and
+  `X-Forwarded-Host` headers, or the standard `Forwarded` header, so
+  `https://shoko.example.com` gives an https callback. Most proxies (Traefik,
+  Caddy, nginx Proxy Manager, SWAG) send these by default.
+- **Without those headers**, a public host name or IP is taken to be https.
+  Only `localhost`, `127.x`, `::1`, LAN addresses (`10.x`, `172.16-31.x`,
+  `192.168.x`, Tailscale's `100.64-127.x`, IPv6 local) and LAN-only names
+  (no dot, `.local`, `.lan`, `.home.arpa`, `.internal`) keep http.
+
+If the address shown is wrong, set **Callback base address** in the API
+clients box. A saved address is always used as it is and never replaced.
 
 If you open Shoko on more than one address, pick one, register it, and enter
 it as **Callback base address** in the plugin's settings (for example
@@ -334,8 +346,9 @@ https://YOUR-SHOKO-ADDRESS/plugin/tracker-sync/connect
 
 1. As a Shoko admin, fill in the **API clients** box: the AniList client ID
    and secret, the MyAnimeList client ID and secret, and the **Callback base
-   address** (prefilled with the address you opened Shoko on, when that is
-   https). The box links to both sites' app pages and has a **Copy** button
+   address** (left empty, it shows greyed the address worked out above, and
+   saving keeps that one). The redirect URL above the fields shows what will
+   be sent as you type. The box links to both sites' app pages and has a **Copy** button
    for the redirect URL. Save. The secrets are never shown again; leaving a
    secret empty later keeps the saved one.
 2. Press **Connect** on AniList. Its authorize page opens in a new tab.

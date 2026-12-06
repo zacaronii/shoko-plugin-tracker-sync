@@ -43,6 +43,7 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
             MalClientID = config.MalClientID,
             MalSecretSet = !string.IsNullOrEmpty(config.MalClientSecret),
             CallbackBaseUrl = config.CallbackBaseUrl,
+            SuggestedCallbackBaseUrl = RequestBase(Request).GetLeftPart(UriPartial.Path).TrimEnd('/'),
         };
     }
 
@@ -218,8 +219,8 @@ public class ConnectController(ConnectService connect, IUserService users, Confi
         IsEssential = true,
     };
 
-    internal static Uri RequestBase(HttpRequest request)
-        => new UriBuilder(request.Scheme, request.Host.Host, request.Host.Port ?? (request.Scheme == "https" ? 443 : 80), request.PathBase.Value ?? string.Empty).Uri;
+    /// <summary>The address the browser opened Shoko on; see <see cref="PublicAddress"/>.</summary>
+    internal static Uri RequestBase(HttpRequest request) => PublicAddress.Of(request);
 }
 
 /// <summary>The signed-in user's connections.</summary>
@@ -276,6 +277,12 @@ public sealed class ClientSettings
 
     /// <summary>The callback base address, if set.</summary>
     public string? CallbackBaseUrl { get; set; }
+
+    /// <summary>
+    /// The address this request reached Shoko on, honouring a reverse proxy's
+    /// forwarded headers: what an empty callback base address stands for.
+    /// </summary>
+    public string? SuggestedCallbackBaseUrl { get; set; }
 }
 
 /// <summary>New API client values; an empty secret keeps the saved one.</summary>
@@ -406,8 +413,9 @@ internal static class ConnectPages
           <form class="card" id="clients" hidden>
             <details id="clientsDetails" open>
             <summary id="clientsSummary"><strong>API clients</strong></summary>
-            <p class="muted">Each site needs an app of yours, made once. Give it this redirect URL:</p>
+            <p class="muted">Each site needs an app of yours, made once. The plugin will use this redirect URL:</p>
             <p><code id="callbackAdmin"></code> <button type="button" id="copyCallback">Copy</button></p>
+            <p class="muted">It must match the redirect URL in each tracker's app exactly, character for character: http or https, host, port and path.</p>
             <p class="muted">AniList: <a href="https://anilist.co/settings/developer" target="_blank" rel="noopener noreferrer">open AniList's developer page</a>, choose Create New Client, paste the redirect URL, then copy the ID and secret below.<br>
             MyAnimeList: <a href="https://myanimelist.net/apiconfig/create" target="_blank" rel="noopener noreferrer">open MyAnimeList's app form</a>, pick App Type "web", paste the redirect URL as the App Redirect URL, then copy the Client ID and Client Secret below.<br>
             A secret left empty keeps the saved one.</p>
@@ -415,12 +423,12 @@ internal static class ConnectPages
             <label class="field"><span>AniList client secret</span><input id="anilistSecret" type="password" autocomplete="new-password"></label>
             <label class="field"><span>MyAnimeList client ID</span><input id="malId" autocomplete="off"></label>
             <label class="field"><span>MyAnimeList client secret</span><input id="malSecret" type="password" autocomplete="new-password"></label>
-            <label class="field"><span>Callback base address (the address you open Shoko on, e.g. https://shoko.example.com)</span><input id="callbackBase" autocomplete="off"></label>
+            <label class="field"><span>Callback base address (the address you open Shoko on, e.g. https://shoko.example.com; empty uses the one shown greyed)</span><input id="callbackBase" autocomplete="off"></label>
             <button type="submit" class="primary">Save</button> <span id="clientsSaved" class="ok" hidden>Saved.</span>
             </details>
           </form>
           <div class="card muted" id="help" hidden>
-            <p>Each tracker needs an API client whose redirect URL is exactly:</p>
+            <p>Each tracker needs an API client whose redirect URL is exactly this, character for character:</p>
             <p><code id="callback"></code></p>
             <p>A Shoko admin enters each app's ID and secret on this page.</p>
           </div>
@@ -618,7 +626,8 @@ internal static class ConnectPages
             var callback = status.CallbackUrl || status.callbackUrl;
             var shown = callback || "unknown: set the callback base address below";
             document.getElementById("callback").textContent = shown;
-            document.getElementById("callbackAdmin").textContent = shown;
+            document.getElementById("callbackAdmin").textContent = callbackShown = shown;
+            if (document.getElementById("callbackBase").value) previewCallback();
             var list = document.getElementById("trackers"); list.textContent = "";
             (status.Trackers || status.trackers || []).forEach(function (t) {
               var get = function (k) { return t[k] !== undefined ? t[k] : t[k.charAt(0).toLowerCase() + k.slice(1)]; };
@@ -644,7 +653,14 @@ internal static class ConnectPages
             renderExcluded(status.Excluded || status.excluded || []);
             renderRecent(status.Recent || status.recent || []);
           }
-          var clientsShownOnce = false;
+          var clientsShownOnce = false, callbackShown = "";
+          // While the admin edits the base address, the redirect URL above shows what saving it would use.
+          function previewCallback() {
+            var cb = document.getElementById("callbackBase");
+            var typed = (cb.value || cb.placeholder || "").trim().replace(/\/+$/, "");
+            document.getElementById("callbackAdmin").textContent = typed ? typed + "/plugin/tracker-sync/callback" : callbackShown;
+          }
+          document.getElementById("callbackBase").addEventListener("input", previewCallback);
           function loadClients() {
             fetch(base + "/clients", { headers: { "apikey": key, "Accept": "application/json" }, credentials: "same-origin" }).then(function (r) {
               if (!r.ok) return null;
@@ -658,8 +674,9 @@ internal static class ConnectPages
               document.getElementById("malSecret").placeholder = g("MalSecretSet") ? "saved (leave empty to keep)" : "";
               var cb = document.getElementById("callbackBase");
               cb.value = g("CallbackBaseUrl") || "";
-              if (!cb.value && location.protocol === "https:") cb.placeholder = location.origin;
+              cb.placeholder = g("SuggestedCallbackBaseUrl") || "";
               document.getElementById("clients").hidden = false;
+              previewCallback();
               var ready = g("AnilistClientID") && g("AnilistSecretSet") && g("MalClientID") && g("MalSecretSet");
               document.getElementById("clientsSummary").innerHTML = ready ? "<strong>API clients</strong> <span class=\"muted\">saved (click to edit)</span>" : "<strong>API clients</strong>";
               if (ready && !clientsShownOnce) document.getElementById("clientsDetails").open = false;

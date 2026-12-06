@@ -71,7 +71,7 @@ public class TrackerSyncConfiguration : IPluginConfiguration
     /// The ID of the AniList API client used by the Connect flow.
     /// </summary>
     [SectionName("Connect")]
-    [Display(Name = "AniList client ID", Description = "From anilist.co/settings/developer. The client's redirect URL must be this server's callback, shown on the Connect page: http://YOUR-SHOKO:8111/plugin/tracker-sync/callback")]
+    [Display(Name = "AniList client ID", Description = "From anilist.co/settings/developer. The client's redirect URL must be this server's callback, shown on the Connect page, exactly: for example https://shoko.example.com/plugin/tracker-sync/callback")]
     public string AnilistClientID { get; set; } = string.Empty;
 
     /// <summary>
@@ -102,7 +102,7 @@ public class TrackerSyncConfiguration : IPluginConfiguration
     /// address Shoko was opened on.
     /// </summary>
     [SectionName("Connect")]
-    [Display(Name = "Callback base address", Description = "Leave empty to use the address Shoko was opened on. Set it (for example http://192.168.1.10:8111) when the registered redirect URL uses another address than the one you open Shoko on.")]
+    [Display(Name = "Callback base address", Description = "Leave empty to use the address Shoko was opened on (a reverse proxy's X-Forwarded-Proto/Host or Forwarded header is honoured; a public host defaults to https). Set it (for example http://192.168.1.10:8111) when the registered redirect URL uses another address than the one you open Shoko on.")]
     public string? CallbackBaseUrl { get; set; }
 
     /// <summary>
