@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+- **Sync my history.** A button per tracker on the Connect page (and an API)
+  sends what you watched in Shoko before going live, once, when you ask. A
+  preview comes first and sends nothing. It skips anything the plugin
+  already sent and anything the tracker already has, never lowers progress,
+  never touches scores and never changes a completed or dropped entry.
+  Running it again continues where it stopped, without sending anything
+  twice.
+- **Callback address.** The default redirect URL now follows the reverse
+  proxy's forwarded headers and uses https for public hosts, so OAuth works
+  without editing it by hand. A base you set yourself is never replaced.
+- **State file.** It now also keeps the furthest progress and status sent to
+  each entry, live or by a history sync.
+
 ## 0.4.0
 
 - **Second cours.** When Shoko links only the first AniList entry, an

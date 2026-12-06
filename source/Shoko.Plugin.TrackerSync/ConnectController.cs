@@ -546,6 +546,80 @@ internal static class ConnectPages
               var b = el("button", "Never sync this series"); b.addEventListener("click", function () { exclude(id, true); }); p.appendChild(b); card.appendChild(p);
             });
           }
+          // "Sync my history": a preview (nothing sent), then "Send N updates". Both run on the server; the page polls.
+          var historyTimers = {};
+          function hcall(method, id, path) { return call(method, "/" + id + "/history" + path); }
+          function historyBlock(id, name, enabled, dryRun) {
+            var box = el("div", null, "history");
+            var refresh = function (r) { showHistory(box, id, name, enabled, dryRun, r); };
+            refresh({ Phase: "none" });
+            hcall("GET", id, "").then(refresh).catch(function () {});
+            return box;
+          }
+          function watchHistory(box, id, name, enabled, dryRun) {
+            clearTimeout(historyTimers[id]);
+            historyTimers[id] = setTimeout(function () {
+              hcall("GET", id, "").then(function (r) { showHistory(box, id, name, enabled, dryRun, r); }).catch(function (e) { fail(e.message); });
+            }, 2000);
+          }
+          function showHistory(box, id, name, enabled, dryRun, r) {
+            box.textContent = "";
+            var phase = pick(r, "Phase") || "none";
+            var running = phase === "previewing" || phase === "sending";
+            var start = el("button", phase === "none" ? "Sync my history…" : "Preview again");
+            start.disabled = running;
+            start.addEventListener("click", function () {
+              hcall("POST", id, "/preview").then(function (x) { showHistory(box, id, name, enabled, dryRun, x); }).catch(function (e) { fail(e.message); });
+            });
+            var p = el("p"); p.appendChild(start);
+            if (phase === "none") p.appendChild(el("span", " Send what you watched in Shoko before going live. A preview comes first; nothing is sent until you press Send.", "muted"));
+            box.appendChild(p);
+            if (phase === "none") return;
+            var n = function (k) { return pick(r, k) || 0; };
+            var items = pick(r, "Items") || [];
+            if (phase === "previewing") box.appendChild(el("p", "Reading your Shoko history and your " + name + " list…", "muted"));
+            else if (phase === "sending") box.appendChild(el("p", "Sending… " + n("Sent") + " sent, " + n("ToSend") + " to go.", "muted"));
+            else if (phase === "ready") box.appendChild(el("p", "Preview, nothing sent: " + n("ToSend") + " to send, " + n("SkippedAlreadySent") + " already sent by the plugin, " + n("SkippedTrackerAhead") + " already as far on " + name + ", " + n("NotSynced") + " not synced."));
+            else box.appendChild(el("p", "Sent " + n("Sent") + ", skipped " + n("SkippedAlreadySent") + " already sent, skipped " + n("SkippedTrackerAhead") + " already as far on " + name + ", failed " + n("Failed") + (n("ToSend") ? ", " + n("ToSend") + " not sent yet" : "") + "."));
+            if (pick(r, "Message")) box.appendChild(el("p", pick(r, "Message"), "bad"));
+            var pending = n("ToSend") + n("Failed");
+            if (!running && phase !== "previewing" && pending > 0) {
+              var send = el("button", "Send " + pending + " update" + (pending === 1 ? "" : "s"), "primary");
+              if (!enabled || dryRun) {
+                send.disabled = true;
+                box.appendChild(send);
+                box.appendChild(el("span", " Dry run is on (or sync is off): turn it off above to send.", "muted"));
+              } else {
+                send.addEventListener("click", function () {
+                  send.disabled = true;
+                  hcall("POST", id, "/send").then(function (x) { showHistory(box, id, name, enabled, dryRun, x); }).catch(function (e) { fail(e.message); });
+                });
+                box.appendChild(send);
+              }
+            }
+            function list(title, verdicts, open) {
+              var rows = items.filter(function (i) { return verdicts.indexOf(pick(i, "Verdict")) >= 0; });
+              if (!rows.length) return;
+              var d = el("details"); d.open = open; d.appendChild(el("summary", title + " (" + rows.length + ")"));
+              rows.forEach(function (i) {
+                var what = [];
+                if (pick(i, "Progress") != null) what.push("progress " + pick(i, "Progress"));
+                if (pick(i, "Status")) what.push(pick(i, "Status"));
+                if (pick(i, "StartedAt")) what.push("started " + pick(i, "StartedAt"));
+                if (pick(i, "CompletedAt")) what.push("finished " + pick(i, "CompletedAt"));
+                var line = pick(i, "Series") + (what.length ? ": " + what.join(", ") : "") + (pick(i, "Has") ? " (has " + pick(i, "Has") + ")" : "") + (pick(i, "Reason") ? ": " + pick(i, "Reason") : "");
+                d.appendChild(el("p", line, "muted"));
+              });
+              box.appendChild(d);
+            }
+            list("To send", ["ToSend"], phase === "ready");
+            list("Sent", ["Sent"], false);
+            list("Failed", ["Failed"], true);
+            list("Skipped: already sent by the plugin", ["AlreadySent"], false);
+            list("Skipped: already as far on " + name, ["TrackerAhead"], false);
+            list("Not synced", ["NotSynced"], false);
+            if (running) watchHistory(box, id, name, enabled, dryRun);
+          }
           function disconnect(id) { call("POST", "/" + id + "/disconnect").then(load).catch(function (e) { fail(e.message); }); }
           function render(status) {
             document.getElementById("who").textContent = "Signed in to Shoko as " + (status.Username || status.username) + ". The tokens are saved to this user only.";
@@ -565,6 +639,7 @@ internal static class ConnectPages
                 card.appendChild(toggle(get("Tracker"), "DryRun", "Dry run: only log what would be sent", get("Enabled"), get("DryRun")));
                 card.appendChild(liveLine(t, get));
                 card.appendChild(undoWindow(get("Tracker"), get("UndoWindowMinutes"), get("Enabled"), get("DryRun")));
+                card.appendChild(historyBlock(get("Tracker"), get("Name"), get("Enabled"), get("DryRun")));
               } else {
                 card.appendChild(el("p", "\u25CB Not connected. Press Connect, approve on " + get("Name") + " in the new tab, then come back here.", "muted"));
               }

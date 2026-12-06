@@ -148,6 +148,93 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
         await Send(token, query, variables, notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
     }
 
+    internal const string ListQuery = """
+        query ($userId: Int, $chunk: Int) {
+          MediaListCollection(userId: $userId, type: ANIME, chunk: $chunk, perChunk: 500) {
+            hasNextChunk
+            lists {
+              entries {
+                id
+                status
+                progress
+                repeat
+                startedAt { year month day }
+                completedAt { year month day }
+                media { id episodes status }
+              }
+            }
+          }
+        }
+        """;
+
+    internal const string MediaInfoQuery = """
+        query ($ids: [Int]) {
+          Page(page: 1, perPage: 50) {
+            media(id_in: $ids, type: ANIME) { id episodes status }
+          }
+        }
+        """;
+
+    /// <summary>The most chunks of a list read, as a guard against a list that never ends.</summary>
+    internal const int MaxListChunks = 40;
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<int, TrackerMedia>> GetListAsync(string token, CancellationToken cancellationToken)
+    {
+        var viewer = await Send(token, ViewerQuery, new JsonObject(), notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
+        if (viewer?["Viewer"]?["id"]?.GetValue<int?>() is not { } userID)
+            throw new TrackerException("AniList did not say whose token this is.", isTransient: false);
+
+        var result = new Dictionary<int, TrackerMedia>();
+        for (var chunk = 1; chunk <= MaxListChunks; chunk++)
+        {
+            var data = await Send(token, ListQuery, new JsonObject { ["userId"] = userID, ["chunk"] = chunk }, notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
+            var collection = data?["MediaListCollection"];
+            foreach (var list in collection?["lists"] as JsonArray ?? [])
+            {
+                foreach (var e in list?["entries"] as JsonArray ?? [])
+                {
+                    // An entry on a custom list is listed again there; the first is enough.
+                    if (e?["media"] is not JsonObject media || media["id"]?.GetValue<int?>() is not { } id || result.ContainsKey(id))
+                        continue;
+                    var entry = new TrackerEntry(
+                        ParseStatus(e["status"]?.GetValue<string>()),
+                        e["progress"]?.GetValue<int?>() ?? 0,
+                        e["repeat"]?.GetValue<int?>() ?? 0,
+                        ParseDate(e["startedAt"]),
+                        ParseDate(e["completedAt"]),
+                        e["id"]?.GetValue<int?>());
+                    result[id] = new TrackerMedia(id, media["episodes"]?.GetValue<int?>(), entry, IsAiring(media));
+                }
+            }
+
+            if (collection?["hasNextChunk"]?.GetValue<bool?>() is not true)
+                break;
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<int, TrackerMedia>> GetMediaInfoAsync(string token, IReadOnlyCollection<int> mediaIDs, CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<int, TrackerMedia>();
+        foreach (var batch in mediaIDs.Distinct().Chunk(50))
+        {
+            var ids = new JsonArray([.. batch.Select(id => (JsonNode)id)]);
+            var data = await Send(token, MediaInfoQuery, new JsonObject { ["ids"] = ids }, notFoundIsNull: true, cancellationToken).ConfigureAwait(false);
+            foreach (var media in data?["Page"]?["media"] as JsonArray ?? [])
+            {
+                if (media?["id"]?.GetValue<int?>() is { } id)
+                    result[id] = new TrackerMedia(id, media["episodes"]?.GetValue<int?>(), null, IsAiring(media));
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsAiring(JsonNode media) => media["status"]?.GetValue<string>() is "RELEASING" or "NOT_YET_RELEASED";
+
     internal const string DeleteMutation = "mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }";
 
     /// <inheritdoc/>

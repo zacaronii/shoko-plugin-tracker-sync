@@ -429,6 +429,9 @@ public sealed class SyncQueue : BackgroundService
                 {
                     if (result.Change is { } change)
                         Remember(new SentRecord(job.UserID, lane.ID, job.SeriesID, change, _time.GetUtcNow(), 0, snapshot.Scope));
+                    // Kept on disk, so "Sync my history" never sends it again.
+                    if (result is { Outcome: SyncOutcome.Sent, Change: { } sent })
+                        _state.RecordSent(job.UserID, lane.ID, sent.MediaID, sent.AfterStatus, sent.AfterProgress, _time.GetUtcNow());
                     Note(RecentSyncLog.Describe(result.Outcome));
                 }
             }
