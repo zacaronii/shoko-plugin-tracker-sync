@@ -80,7 +80,8 @@ The same rules apply to both trackers.
   - changes to a completed entry, unless rewatches are on;
   - unwatches (except the undo below), imports, and favourite, tag or rating
     changes;
-  - anything watched before a tracker went live (below);
+  - anything watched before a tracker went live (below), unless you send it
+    yourself with [Sync my history](#sync-my-history);
   - series on the user's never-sync list (below).
 - **Rewatches** (off by default, one switch for both trackers). When this is
   on, watching episode 1 of a completed anime again starts a rewatch:
@@ -136,6 +137,56 @@ going live again records a new one. A tracker that was live before this
 version, or was switched live through the API rather than the Connect page,
 records the time at its next watch, and that watch is sent.
 
+To send the past on purpose, once, use [Sync my history](#sync-my-history).
+
+## Sync my history
+
+For a user who left AniList or MyAnimeList alone for years: this sends what
+they watched in Shoko before, once, when they ask. Each user does it for
+their own account, one tracker at a time. Nothing happens on its own.
+
+On the Connect page, press **Sync my history…** on a tracker.
+
+1. **Preview.** The plugin reads your Shoko watch history and your whole
+   list on the tracker (in one go, not anime by anime), and lists per anime
+   what it would send: the progress, the status, and a start or completion
+   date where the entry has none. This is a dry run: nothing is sent.
+2. **Send N updates.** Sends the updates in the preview. Each entry is read
+   again just before its update, and the update worked out again from that
+   read, so a change made since the preview is never overwritten. The
+   button stays off while the tracker's dry run is on.
+
+The same rules as a live sync decide each update ([What it sends](#what-it-sends)),
+with the same never-lower check. It also skips:
+
+- **Anything the plugin already sent.** The state file keeps the furthest
+  progress and status the plugin sent to each entry, live or by an earlier
+  history sync. Also skipped: a series with a live sync waiting in the
+  queue, and an entry whose change the plugin undid.
+- **Anything the tracker already has.** The tracker's progress is already as
+  high, or its status already as far along. A completed, dropped or
+  rewatching entry is never changed, and dates alone are never sent.
+
+It never lowers progress, never touches scores, and never starts a rewatch.
+Series on the never-sync list are left out.
+
+Requests go through each tracker's rate limit, shared with live syncs
+(AniList 25 a minute by default, MyAnimeList 60), so a long history takes a
+while: about two requests per update. The page shows how far it is.
+
+If it stops partway (Shoko restarts, the tracker refuses the token), run it
+again: preview, then send. Every update sent is written to the state file at
+once, so nothing is sent twice. A failed update is listed with the reason;
+pressing **Send** again tries it again.
+
+When it is done, the page lists what was **sent**, **skipped (already
+sent)**, **skipped (already as far on the tracker)**, and what **failed**,
+each with the anime. The Shoko log has a line per update sent.
+
+Installs that were live before 0.5.0 have no record of what was sent live
+then. Those entries show as "already as far on the tracker", since the
+tracker has them.
+
 ## An unwatch soon after a sent watch undoes it
 
 If you unwatch an episode in Shoko soon after the plugin sent the change its
@@ -175,8 +226,9 @@ How it decides:
 
 The plugin keeps a small state file, `tracker-sync-state.json`, in its data
 folder: the jobs still waiting or waiting for a retry (so a restart does not
-drop a watch), what it last saw of each episode (for rewatches), and the
-undos that stick. It is written through a temporary file that replaces it.
+drop a watch), what it last saw of each episode (for rewatches), the undos
+that stick, and the furthest progress and status it sent to each entry (so
+Sync my history never sends anything twice). It is written through a temporary file that replaces it.
 
 ## Finding the entry
 
@@ -400,6 +452,13 @@ token passes through the page's JavaScript or the address bar.
 | `PUT /api/plugin/tracker-sync/connect/options` | Shoko API key | `{"SyncRewatches": …, "ResumePausedDropped": …, "MakeNewEntriesPrivate": …}`; a missing value is kept. |
 | `POST /api/plugin/tracker-sync/connect/exclusions` | Shoko API key | `{"AnidbID": 12345, "Exclude": true}` adds to the never-sync list, `false` takes off. |
 | `GET`/`PUT /api/plugin/tracker-sync/connect/clients` | Shoko API key, admin | The API clients (never the secrets). 403 for other users. |
+| `POST /api/plugin/tracker-sync/connect/{anilist\|mal}/history/preview` | Shoko API key | Starts a Sync my history preview. Sends nothing. |
+| `POST /api/plugin/tracker-sync/connect/{anilist\|mal}/history/send` | Shoko API key | Sends the last preview's updates. Refused while dry run is on. |
+| `GET /api/plugin/tracker-sync/connect/{anilist\|mal}/history` | Shoko API key | Where it is: the phase, the counts and one line per anime. |
+
+An admin can add `?userID=N` to the three history routes to preview or send
+for another Shoko user, with that user's own tokens and settings. Other users
+get 403.
 
 ## Rate limits and failures
 

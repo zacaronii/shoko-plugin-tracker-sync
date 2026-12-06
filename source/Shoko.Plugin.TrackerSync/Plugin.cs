@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Shoko.Abstractions.Config;
 using Shoko.Abstractions.Config.Services;
+using Shoko.Abstractions.Metadata.Services;
 using Shoko.Abstractions.Plugin;
 using Shoko.Abstractions.Plugin.Enums;
 using Shoko.Abstractions.Plugin.Models;
@@ -144,7 +145,23 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             return new MalAccountSource(provider.GetRequiredService<MalClient>(), provider.GetRequiredService<IUserSettingsStore>(), () => config.Load(), TimeProvider.System, provider.GetRequiredService<ILogger<MalAccountSource>>());
         });
 
+        serviceCollection.AddSingleton<IWatchHistorySource>(provider => new ShokoWatchHistory(provider.GetRequiredService<IMetadataService>(), provider.GetRequiredService<IUserDataService>()));
+
+        serviceCollection.AddSingleton(provider =>
+        {
+            var config = provider.GetRequiredService<ConfigurationProvider<TrackerSyncConfiguration>>();
+            return new HistorySync(
+                provider.GetRequiredService<TrackerLanes>().Lanes,
+                provider.GetRequiredService<IWatchHistorySource>(),
+                provider.GetRequiredService<IMappingSource>(),
+                () => config.Load(),
+                provider.GetRequiredService<PluginStateStore>(),
+                TimeProvider.System,
+                provider.GetRequiredService<ILogger<HistorySync>>());
+        });
+
         serviceCollection.AddHostedService<SyncQueue>();
+        serviceCollection.AddHostedService(provider => provider.GetRequiredService<HistorySync>());
         serviceCollection.AddHostedService(provider => new MalTokenRefresher(
             provider.GetRequiredService<IUserService>(),
             provider.GetRequiredService<MalAccountSource>(),
@@ -152,5 +169,5 @@ public partial class Plugin : IPlugin<TrackerSyncConfiguration>, IPluginServiceR
             provider.GetRequiredService<ILogger<MalTokenRefresher>>()));
     }
 
-    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
+    private static string Version => typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.5.0";
 }

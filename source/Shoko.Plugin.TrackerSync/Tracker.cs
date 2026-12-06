@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -154,6 +155,34 @@ public interface ITrackerService
     /// <param name="cancellationToken">Stops the request.</param>
     /// <exception cref="TrackerException">The request failed.</exception>
     Task DeleteEntryAsync(string token, TrackerMedia media, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads the token owner's whole anime list in as few requests as the
+    /// tracker allows, for "Sync my history": each anime on it, with its
+    /// episode count, airing state and the entry.
+    /// </summary>
+    /// <returns>The anime on the list, by the tracker's anime ID.</returns>
+    /// <exception cref="TrackerException">The request failed.</exception>
+    Task<IReadOnlyDictionary<int, TrackerMedia>> GetListAsync(string token, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads several anime that are not on the token owner's list, for their
+    /// episode count and airing state. One request each unless the tracker
+    /// can read several at once (AniList can).
+    /// </summary>
+    /// <returns>The anime the tracker has, by ID; a missing one is not on the tracker.</returns>
+    /// <exception cref="TrackerException">A request failed.</exception>
+    async Task<IReadOnlyDictionary<int, TrackerMedia>> GetMediaInfoAsync(string token, IReadOnlyCollection<int> mediaIDs, CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<int, TrackerMedia>();
+        foreach (var id in mediaIDs.Distinct())
+        {
+            if (await GetMediaAsync(token, id, cancellationToken).ConfigureAwait(false) is { } media)
+                result[id] = media;
+        }
+
+        return result;
+    }
 }
 
 /// <summary>

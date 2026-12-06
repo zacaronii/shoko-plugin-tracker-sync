@@ -70,6 +70,42 @@ internal sealed class FakeAnilist : HttpMessageHandler
         var variables = body["variables"]!.AsObject();
         if (query.Contains("Viewer"))
             return Json("""{"data":{"Viewer":{"id":1,"name":"AniViewer"}}}""");
+        if (query.Contains("MediaListCollection"))
+        {
+            var entries = new JsonArray();
+            foreach (var (id, m) in Media.Where(m => m.Value.HasEntry))
+            {
+                if (m.EntryID is 0)
+                    m.EntryID = ++_nextEntryID;
+                entries.Add(new JsonObject
+                {
+                    ["id"] = m.EntryID,
+                    ["status"] = m.Status,
+                    ["progress"] = m.Progress,
+                    ["repeat"] = m.Repeat,
+                    ["startedAt"] = JsonNode.Parse(DateJson(m.StartedAt)),
+                    ["completedAt"] = JsonNode.Parse(DateJson(m.CompletedAt)),
+                    ["media"] = new JsonObject { ["id"] = id, ["episodes"] = m.Episodes, ["status"] = m.MediaStatus },
+                });
+            }
+
+            var lists = new JsonArray(new JsonObject { ["entries"] = entries });
+            return Json(new JsonObject { ["data"] = new JsonObject { ["MediaListCollection"] = new JsonObject { ["hasNextChunk"] = false, ["lists"] = lists } } }.ToJsonString());
+        }
+
+        if (query.Contains("Page("))
+        {
+            var found = new JsonArray();
+            foreach (var idNode in variables["ids"]!.AsArray())
+            {
+                var id = idNode!.GetValue<int>();
+                if (Media.TryGetValue(id, out var m))
+                    found.Add(new JsonObject { ["id"] = id, ["episodes"] = m.Episodes, ["status"] = m.MediaStatus });
+            }
+
+            return Json(new JsonObject { ["data"] = new JsonObject { ["Page"] = new JsonObject { ["media"] = found } } }.ToJsonString());
+        }
+
         if (query.Contains("DeleteMediaListEntry"))
         {
             var entryID = variables["id"]!.GetValue<int>();

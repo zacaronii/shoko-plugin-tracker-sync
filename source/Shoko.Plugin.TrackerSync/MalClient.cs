@@ -96,6 +96,48 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
         return new TrackerMedia(Int(anime["id"]) ?? mediaID, episodes is > 0 ? episodes : null, entry, airing);
     }
 
+    internal const string ListFields = "list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date},num_episodes,status";
+
+    /// <summary>The most pages of a list read (1000 each), as a guard against a list that never ends.</summary>
+    internal const int MaxListPages = 40;
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyDictionary<int, TrackerMedia>> GetListAsync(string token, CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<int, TrackerMedia>();
+        string? url = $"{ApiUrl}/users/@me/animelist?fields={Uri.EscapeDataString(ListFields)}&limit=1000&nsfw=true";
+        for (var page = 0; url is not null && page < MaxListPages; page++)
+        {
+            var json = await Send(token, HttpMethod.Get, url, null, notFoundIsNull: false, cancellationToken).ConfigureAwait(false);
+            foreach (var item in json?["data"] as JsonArray ?? [])
+            {
+                if (item?["node"] is not JsonObject anime || Int(anime["id"]) is not { } id)
+                    continue;
+                TrackerEntry? entry = null;
+                if (item["list_status"] is JsonObject list && ParseStatus(Str(list["status"])) is { } status)
+                {
+                    if (status is ListStatus.Completed && Bool(list["is_rewatching"]))
+                        status = ListStatus.Repeating;
+                    entry = new TrackerEntry(
+                        status,
+                        Int(list["num_episodes_watched"]) ?? 0,
+                        Int(list["num_times_rewatched"]) ?? 0,
+                        ParseDate(Str(list["start_date"])),
+                        ParseDate(Str(list["finish_date"])));
+                }
+
+                var episodes = Int(anime["num_episodes"]);
+                result[id] = new TrackerMedia(id, episodes is > 0 ? episodes : null, entry, Str(anime["status"]) is "currently_airing" or "not_yet_aired");
+            }
+
+            // Only ever follow a next page on MyAnimeList's own API, where the token may go.
+            var next = Str(json?["paging"]?["next"]);
+            url = next is not null && next.StartsWith(ApiUrl + "/", StringComparison.Ordinal) ? next : null;
+        }
+
+        return result;
+    }
+
     /// <inheritdoc/>
     public async Task SaveEntryAsync(string token, EntryUpdate update, CancellationToken cancellationToken)
     {

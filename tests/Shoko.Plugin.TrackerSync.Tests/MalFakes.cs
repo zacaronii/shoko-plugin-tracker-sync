@@ -88,6 +88,26 @@ internal sealed class FakeMal : HttpMessageHandler
         if (path == "/v2/users/@me")
             return Json("""{"id":7,"name":"MalViewer"}""");
 
+        if (path == "/v2/users/@me/animelist")
+        {
+            var data = new List<JsonObject>();
+            foreach (var (mid, a) in Media.Where(m => m.Value.Status is not null))
+            {
+                var listStatus = new JsonObject { ["status"] = a.Status, ["score"] = 7, ["num_episodes_watched"] = a.Watched, ["is_rewatching"] = a.Rewatching, ["num_times_rewatched"] = a.Times };
+                if (a.StartDate is not null)
+                    listStatus["start_date"] = a.StartDate;
+                if (a.FinishDate is not null)
+                    listStatus["finish_date"] = a.FinishDate;
+                data.Add(new JsonObject { ["node"] = new JsonObject { ["id"] = mid, ["title"] = "x", ["num_episodes"] = a.Episodes ?? 0, ["status"] = a.AiringStatus }, ["list_status"] = listStatus });
+            }
+
+            // One anime on the first page and the rest on a second, so paging is followed.
+            var second = request.RequestUri.Query.Contains("offset=1");
+            var page = new JsonArray([.. (second ? data.Skip(1) : data.Take(1)).Select(n => (JsonNode)n)]);
+            var paging = !second && data.Count > 1 ? new JsonObject { ["next"] = MalClient.ApiUrl + "/users/@me/animelist?offset=1&limit=1000" } : new JsonObject();
+            return Json(new JsonObject { ["data"] = page, ["paging"] = paging }.ToJsonString());
+        }
+
         var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var id = int.Parse(segments[2]);
         if (!Media.TryGetValue(id, out var anime))

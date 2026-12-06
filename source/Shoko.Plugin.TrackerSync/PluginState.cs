@@ -12,8 +12,9 @@ namespace Shoko.Plugin.TrackerSync;
 /// <summary>
 /// What the plugin keeps between restarts, in one JSON file in its data
 /// folder: the jobs still waiting (or waiting for a retry), what it last saw
-/// of each watched episode (for telling a rewatch from a re-mark), and the
-/// undos that must stick. Changes are kept in memory and written with
+/// of each watched episode (for telling a rewatch from a re-mark), the
+/// undos that must stick, and the furthest each tracker entry was sent (so
+/// "Sync my history" never sends anything twice). Changes are kept in memory and written with
 /// <see cref="Flush"/>, through a temporary file that replaces the old one,
 /// so a crash mid-write never leaves a broken file. A missing or unreadable
 /// file starts empty. Never throws.
@@ -155,6 +156,35 @@ public sealed class PluginStateStore
         }
     }
 
+    // ---- Sent ---------------------------------------------------------------
+
+    /// <summary>
+    /// Records that the plugin sent a change to a tracker entry (live, or by
+    /// "Sync my history"). Keeps the furthest progress and status sent.
+    /// </summary>
+    public void RecordSent(int userID, string tracker, int mediaID, ListStatus? status, int progress, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            var key = $"{userID}:{tracker}:{mediaID}";
+            var old = _state.Sent.GetValueOrDefault(key);
+            _state.Sent[key] = new SentRecord
+            {
+                Progress = Math.Max(progress, old?.Progress ?? 0),
+                Status = old?.Status is { } was && (status is null || HistorySync.Rank(was) > HistorySync.Rank(status.Value)) ? was : status ?? old?.Status,
+                At = now,
+            };
+            _dirty = true;
+        }
+    }
+
+    /// <summary>The furthest the plugin sent to a tracker entry; <c>null</c> when it never sent anything there.</summary>
+    public (ListStatus? Status, int Progress)? LastSent(int userID, string tracker, int mediaID)
+    {
+        lock (_lock)
+            return _state.Sent.TryGetValue($"{userID}:{tracker}:{mediaID}", out var record) ? (record.Status, record.Progress) : null;
+    }
+
     // ---- File -------------------------------------------------------------
 
     /// <summary>
@@ -195,6 +225,7 @@ public sealed class PluginStateStore
             state.Plays ??= [];
             state.Jobs ??= [];
             state.Undone ??= [];
+            state.Sent ??= [];
             return state;
         }
         catch (Exception ex)
@@ -214,6 +245,18 @@ public sealed class PluginStateStore
         public List<SavedJob> Jobs { get; set; } = [];
 
         public Dictionary<string, UndoRecord> Undone { get; set; } = [];
+
+        public Dictionary<string, SentRecord> Sent { get; set; } = [];
+    }
+
+    /// <summary>The furthest the plugin sent to one tracker entry of a user.</summary>
+    internal sealed class SentRecord
+    {
+        public ListStatus? Status { get; set; }
+
+        public int Progress { get; set; }
+
+        public DateTimeOffset At { get; set; }
     }
 
     /// <summary>What the plugin last saw of an episode for a user.</summary>
