@@ -144,9 +144,11 @@ public sealed class SyncService
 
         var config = _config();
         var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, snapshot.Scope, cancellationToken).ConfigureAwait(false);
-        // Shoko's links come from the AniList metadata plugin, so they only name AniList entries,
-        // and they link the series (its regular episodes), never a special on its own.
-        var linked = _client.ID == TrackerIDs.Anilist && snapshot.Scope is EpisodeScope.Regular ? snapshot.LinkedMediaIDs : [];
+        // Shoko's links come from the AniList metadata plugin: AniList entries, and for MAL the
+        // MAL IDs stored on them (a fallback only, when the mapping file has nothing for the episode).
+        var linked = SyncRules.ShokoLinksFor(_client.ID, snapshot.Scope, snapshot.LinkedMediaIDs, snapshot.LinkedMalIDs, mapped, [snapshot.TriggerEpisodeNumber]);
+        if (_client.ID == TrackerIDs.MyAnimeList && linked.Count > 0 && config.UseShokoLinks)
+            _logger.LogInformation("No mapping-file entry on {Tracker} for {Series} (AniDB {AnidbID}) episode {Episode}; using the MAL ID from Shoko's AniList data ({MalIDs}).", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, EpisodeLabel(snapshot), string.Join(", ", linked));
         var targets = SyncRules.ResolveTargets(linked, mapped, config.UseShokoLinks, snapshot.TriggerEpisodeNumber)
             .Where(t => t.Contains(snapshot.TriggerEpisodeNumber))
             .ToList();

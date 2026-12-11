@@ -99,6 +99,8 @@ public sealed class SyncQueue : BackgroundService
     private long _jobsVersion;
 
     private long _savedJobsVersion;
+    // Misses due for another try are looked for at most once a minute.
+    private DateTimeOffset _nextRecheckScan = DateTimeOffset.MinValue;
 
     // UndoEpisodeID: 0 for a watch job of regular episodes (one per series), -1 for one of specials, else the unwatched episode.
     private readonly ConcurrentDictionary<(int UserID, int SeriesID, int UndoEpisodeID), Job> _pending = new();
@@ -153,7 +155,7 @@ public sealed class SyncQueue : BackgroundService
         _userData = userData;
         foreach (var saved in _state.Jobs)
         {
-            var job = new Job(saved.UserID, saved.SeriesID, saved.EpisodeID, saved.Due, Math.Max(1, saved.Attempt), saved.Trackers is null ? null : [.. saved.Trackers], saved.EventAt, saved.Undo, saved.Repeats is null ? null : [.. saved.Repeats]);
+            var job = new Job(saved.UserID, saved.SeriesID, saved.EpisodeID, saved.Due, Math.Max(1, saved.Attempt), saved.Trackers is null ? null : [.. saved.Trackers], saved.EventAt, saved.Undo, saved.Repeats is null ? null : [.. saved.Repeats], saved.Recheck);
             _pending.TryAdd((saved.UserID, saved.SeriesID, saved.Slot), job);
         }
 
@@ -319,6 +321,7 @@ public sealed class SyncQueue : BackgroundService
     internal async Task ProcessDueAsync(CancellationToken cancellationToken)
     {
         var now = _time.GetUtcNow();
+        QueueDueRechecks(now);
         var due = _pending.Where(p => p.Value.Due <= now).OrderBy(p => p.Value.Due).ToList();
         foreach (var (key, job) in due)
         {
@@ -353,6 +356,26 @@ public sealed class SyncQueue : BackgroundService
     }
 
     /// <summary>
+    /// Queues another try of each watch that found no entry and is due
+    /// (<see cref="PluginStateStore.MissedRecheckInterval"/>), for its tracker
+    /// only. It runs the normal sync, which reads the mapping file as it is
+    /// now (downloaded again once a day), so a mapping added since is used.
+    /// A watch of the series already waiting covers it.
+    /// </summary>
+    private void QueueDueRechecks(DateTimeOffset now)
+    {
+        if (now < _nextRecheckScan)
+            return;
+        _nextRecheckScan = now + TimeSpan.FromMinutes(1);
+        foreach (var missed in _state.TakeDueMissed(now))
+        {
+            var job = new Job(missed.UserID, missed.SeriesID, missed.EpisodeID, now, 1, [missed.Tracker], missed.EventAt, Recheck: true);
+            if (_pending.TryAdd((missed.UserID, missed.SeriesID, missed.Slot), job))
+                Interlocked.Increment(ref _jobsVersion);
+        }
+    }
+
+    /// <summary>
     /// Writes what is kept between restarts, when it changed.
     /// </summary>
     internal void SaveState()
@@ -374,6 +397,7 @@ public sealed class SyncQueue : BackgroundService
                     EventAt = p.Value.EventAt,
                     Undo = p.Value.Undo,
                     Repeats = p.Value.Repeats is null ? null : [.. p.Value.Repeats],
+                    Recheck = p.Value.Recheck,
                 }));
                 Interlocked.Exchange(ref _savedJobsVersion, version);
             }
@@ -425,6 +449,19 @@ public sealed class SyncQueue : BackgroundService
                     results = account is null ? [] : await lane.Sync.SyncDetailedAsync(account, user.Username, snapshot, cancellationToken, Undone(user, lane, snapshot)).ConfigureAwait(false);
                 }
 
+                var slot = snapshot.Scope is EpisodeScope.Special ? -1 : 0;
+                if (results.Any(r => r.Outcome is SyncOutcome.NoTarget))
+                {
+                    // Tried again every few hours until the mapping file (or Shoko) has the entry.
+                    _state.RecordMissed(job.UserID, lane.ID, job.SeriesID, slot, job.EpisodeID, job.EventAt, _time.GetUtcNow());
+                }
+                else if (results.Any(r => r.Outcome is not SyncOutcome.Inactive))
+                {
+                    if (job.Recheck)
+                        _logger.LogInformation("{Tracker} entry found for {Series} (AniDB {AnidbID}) on another try; synced for user {UserID}.", name, snapshot.SeriesName, snapshot.AnidbAnimeID, job.UserID);
+                    _state.ClearMissed(job.UserID, lane.ID, job.SeriesID, slot);
+                }
+
                 foreach (var result in results)
                 {
                     if (result.Change is { } change)
@@ -432,7 +469,10 @@ public sealed class SyncQueue : BackgroundService
                     // Kept on disk, so "Sync my history" never sends it again.
                     if (result is { Outcome: SyncOutcome.Sent, Change: { } sent })
                         _state.RecordSent(job.UserID, lane.ID, sent.MediaID, sent.AfterStatus, sent.AfterProgress, _time.GetUtcNow());
-                    Note(RecentSyncLog.Describe(result.Outcome));
+                    // Another try that still finds nothing stays out of the recent syncs (it was listed once).
+                    if (job.Recheck && result.Outcome is SyncOutcome.NoTarget)
+                        continue;
+                    Note(RecentSyncLog.Describe(result.Outcome) + (job.Recheck ? " (entry found on a later try)" : ""));
                 }
             }
             catch (TrackerAuthException ex) when (lane.TokenRefused is not null)
@@ -688,7 +728,7 @@ public sealed class SyncQueue : BackgroundService
 
     // Trackers: the trackers still to sync; null for all. EventAt: when the (latest) event came.
     // Repeats: the Shoko episodes whose save in this batch was a rewatch.
-    internal sealed record Job(int UserID, int SeriesID, int EpisodeID, DateTimeOffset Due, int Attempt, ImmutableHashSet<string>? Trackers, DateTimeOffset EventAt, bool Undo = false, ImmutableHashSet<int>? Repeats = null);
+    internal sealed record Job(int UserID, int SeriesID, int EpisodeID, DateTimeOffset Due, int Attempt, ImmutableHashSet<string>? Trackers, DateTimeOffset EventAt, bool Undo = false, ImmutableHashSet<int>? Repeats = null, bool Recheck = false);
 
     private sealed record SentRecord(int UserID, string Tracker, int SeriesID, SentChange Change, DateTimeOffset SentAt, long Sequence, EpisodeScope Scope = EpisodeScope.Regular);
 

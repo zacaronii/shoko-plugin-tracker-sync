@@ -39,7 +39,7 @@ public class TrackerSyncConfiguration : IPluginConfiguration
     /// Whether Shoko's own AniList links (from the AniList metadata plugin)
     /// are used before the mapping file.
     /// </summary>
-    [Display(Name = "Use Shoko's AniList links", Description = "When the AniList metadata plugin has linked a series to AniList, use that link first.")]
+    [Display(Name = "Use Shoko's AniList links", Description = "When the AniList metadata plugin has linked a series to AniList, use that link first. MyAnimeList uses the MAL ID stored with that AniList entry when the mapping file has no entry.")]
     [DefaultValue(true)]
     public bool UseShokoLinks { get; set; } = true;
 

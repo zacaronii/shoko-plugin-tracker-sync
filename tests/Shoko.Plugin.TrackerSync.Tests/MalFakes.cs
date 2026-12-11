@@ -173,6 +173,9 @@ internal sealed class ProviderMappings(Dictionary<string, Dictionary<int, IReadO
     public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, CancellationToken cancellationToken)
         => Task.FromResult(data.GetValueOrDefault(provider)?.GetValueOrDefault(anidbAnimeID) ?? []);
 
+    /// <summary>One provider's map, to change in a test (the mapping file gaining an entry).</summary>
+    public Dictionary<int, IReadOnlyList<MappingTarget>> For(string provider) => data[provider];
+
     /// <summary>Specials come from the provider's key with ":S" added.</summary>
     public Task<IReadOnlyList<MappingTarget>> GetAsync(int anidbAnimeID, string provider, EpisodeScope scope, CancellationToken cancellationToken)
         => GetAsync(anidbAnimeID, scope is EpisodeScope.Special ? provider + ":S" : provider, cancellationToken);

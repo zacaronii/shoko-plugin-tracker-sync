@@ -243,6 +243,30 @@ public class AdapterTests
     }
 
     [Fact]
+    public void MalIDs_AreReadFromShokosAnilistEntries()
+    {
+        var shoko = new FakeShoko();
+        shoko.Links.Add(Link("anilist", "555", ordering: 1, crossSources: [("mal", "58518"), ("anidb", "18563")]));
+        shoko.Links.Add(Link("tmdb", "42", ordering: 0, crossSources: [("mal", "9999")]));
+        shoko.Links.Add(Link("anilist", "444", ordering: 0, crossSources: [("mal", "52482")]));
+        shoko.Links.Add(Link("anilist", "666", ordering: 2));
+
+        Assert.Equal([52482, 58518], ShokoAdapter.GetLinkedMalIDs(shoko.Series.Object));
+
+        shoko.Watch(11);
+        var snapshot = ShokoAdapter.BuildSnapshot(shoko.Series.Object, shoko.Episodes[11].Object, shoko.User.Object, shoko.UserData.Object);
+        Assert.Equal([52482, 58518], snapshot.LinkedMalIDs);
+    }
+
+    [Fact]
+    public void MalIDs_AreEmpty_WithoutAnilistData()
+    {
+        var shoko = new FakeShoko();
+        shoko.Links.Add(Link("anilist", "555", ordering: 0));
+        Assert.Empty(ShokoAdapter.GetLinkedMalIDs(shoko.Series.Object));
+    }
+
+    [Fact]
     public void OwnUserConfiguration_WinsOverTheAccountsList()
     {
         var config = new TrackerSyncConfiguration { Accounts = [new() { ShokoUsername = "viewer", AccessToken = "from-list", Enabled = true }] };
@@ -252,13 +276,20 @@ public class AdapterTests
         Assert.Null(ShokoAdapter.ResolveSettings("Someone", null, config));
     }
 
-    private static IMetadataSeriesCrossReference Link(string source, string id, int ordering)
+    private static IMetadataSeriesCrossReference Link(string source, string id, int ordering, (string Source, string ID)[]? crossSources = null)
     {
         var link = new Mock<IMetadataSeriesCrossReference>();
         var parsed = MetadataSource.Parse(source);
         link.Setup(l => l.Source).Returns(parsed);
         link.Setup(l => l.ProviderID).Returns(new MetadataGuid(parsed, MetadataEntityType.Series, id));
         link.Setup(l => l.Ordering).Returns(ordering);
+        if (crossSources is not null)
+        {
+            // The linked entry as Shoko stores it, with the IDs other sources gave it.
+            var entry = new Mock<ISeries>();
+            entry.Setup(e => e.CrossSourceIDs).Returns([.. crossSources.Select(c => new MetadataGuid(MetadataSource.Parse(c.Source), MetadataEntityType.Series, c.ID))]);
+            link.As<IMetadataCrossReference>().Setup(l => l.Provider).Returns(entry.Object);
+        }
         return link.Object;
     }
 }
@@ -512,5 +543,38 @@ public class QueueTests
 
         // A broken event is swallowed too.
         queue.OnEpisodeUserDataSaved(null, null!);
+    }
+}
+
+public class MissedStateTests
+{
+    [Fact]
+    public void Misses_SurviveARestart_AndComeDueEverySixHours()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"tracker-sync-missed-{Guid.NewGuid():N}.json");
+        try
+        {
+            var start = new DateTimeOffset(2026, 12, 11, 12, 0, 0, TimeSpan.Zero);
+            var first = new PluginStateStore(file, NullLogger.Instance);
+            first.RecordMissed(1, TrackerIDs.MyAnimeList, 7, 0, 71, start - TimeSpan.FromMinutes(1), start);
+            first.Flush();
+
+            var reopened = new PluginStateStore(file, NullLogger.Instance);
+            Assert.Equal(1, reopened.MissedCount);
+            Assert.Empty(reopened.TakeDueMissed(start + TimeSpan.FromHours(5)));
+
+            var due = Assert.Single(reopened.TakeDueMissed(start + TimeSpan.FromHours(6)));
+            Assert.Equal((1, TrackerIDs.MyAnimeList, 7, 0, 71), (due.UserID, due.Tracker, due.SeriesID, due.Slot, due.EpisodeID));
+            Assert.Equal(start - TimeSpan.FromMinutes(1), due.EventAt);
+            // Taken: not due again until six more hours.
+            Assert.Empty(reopened.TakeDueMissed(start + TimeSpan.FromHours(7)));
+
+            reopened.ClearMissed(1, TrackerIDs.MyAnimeList, 7, 0);
+            Assert.Equal(0, reopened.MissedCount);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 }

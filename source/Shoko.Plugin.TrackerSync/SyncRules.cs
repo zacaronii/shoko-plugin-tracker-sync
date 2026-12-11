@@ -35,6 +35,13 @@ public sealed record SeriesSnapshot(
     public IReadOnlySet<int> Rewatched { get; init; } = TriggerIsRepeat ? new HashSet<int> { TriggerEpisodeNumber } : new HashSet<int>();
 
     /// <summary>
+    /// The MyAnimeList IDs on the AniList entries Shoko links the series to
+    /// (the cross-source IDs Shoko stores with its AniList data), best first;
+    /// empty when there are none.
+    /// </summary>
+    public IReadOnlyList<int> LinkedMalIDs { get; init; } = [];
+
+    /// <summary>
     /// Shoko's watched state of the series in this scope, as text: changes
     /// whenever an episode is watched or unwatched.
     /// </summary>
@@ -61,6 +68,31 @@ public sealed record SeriesSnapshot(
 /// </remarks>
 public static class SyncRules
 {
+    /// <summary>
+    /// The tracker IDs Shoko links a series to, for one tracker: for AniList,
+    /// Shoko's AniList links (used before the mapping file); for MyAnimeList,
+    /// the MAL IDs on those AniList entries, but only as a fallback, when the
+    /// mapping file has no target covering any of <paramref name="episodes"/>,
+    /// so a series the mapping file handles syncs exactly as before. Shoko
+    /// links the series (its regular episodes), never a special on its own.
+    /// </summary>
+    /// <param name="trackerID">The tracker (<see cref="TrackerIDs"/>).</param>
+    /// <param name="scope">Regular episodes or specials.</param>
+    /// <param name="anilistIDs">Shoko's AniList links for the series.</param>
+    /// <param name="malIDs">The MAL IDs on those AniList entries.</param>
+    /// <param name="mapped">The mapping file's targets for the series.</param>
+    /// <param name="episodes">The episodes being synced.</param>
+    public static IReadOnlyList<int> ShokoLinksFor(string trackerID, EpisodeScope scope, IReadOnlyList<int> anilistIDs, IReadOnlyList<int> malIDs, IReadOnlyList<MappingTarget> mapped, IEnumerable<int> episodes)
+    {
+        if (scope is not EpisodeScope.Regular)
+            return [];
+        if (trackerID == TrackerIDs.Anilist)
+            return anilistIDs;
+        if (trackerID == TrackerIDs.MyAnimeList && !episodes.Any(e => mapped.Any(t => t.Contains(e))))
+            return malIDs;
+        return [];
+    }
+
     /// <summary>
     /// The AniList targets for a series: Shoko's own AniList links first
     /// (refined by the mapping file's episode ranges when it has them), else

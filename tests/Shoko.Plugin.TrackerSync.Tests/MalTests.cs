@@ -20,6 +20,46 @@ public class MalClientTests
         => Make.Sync(client, Mappings(), logger: log).SyncAccountAsync(account, "user", Make.Snapshot(10, watched, trigger, repeat), TestContext.Current.CancellationToken);
 
     [Fact]
+    public async Task NoMapping_UsesTheMalIDFromShokosAnilistData()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[58518] = new() { Episodes = 12 };
+        var snapshot = Make.Snapshot(20, [1, 2], 2) with { LinkedMalIDs = [58518] };
+
+        var outcomes = await Make.Sync(client, Mappings()).SyncAccountAsync(Account(), "user", snapshot, TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.Sent], outcomes);
+        Assert.Equal(2, fake.Media[58518].Watched);
+    }
+
+    [Fact]
+    public async Task Mapping_WinsOverTheMalIDFromShokosAnilistData()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12 };
+        fake.Media[9999] = new() { Episodes = 12 };
+        var snapshot = Make.Snapshot(10, [1], 1) with { LinkedMalIDs = [9999] };
+
+        await Make.Sync(client, Mappings()).SyncAccountAsync(Account(), "user", snapshot, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, fake.Media[5100].Watched);
+        Assert.Null(fake.Media[9999].Status);
+    }
+
+    [Fact]
+    public async Task ShokoLinksOff_LeavesMalWithNoTarget()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[58518] = new() { Episodes = 12 };
+        var snapshot = Make.Snapshot(20, [1], 1) with { LinkedMalIDs = [58518] };
+
+        var outcomes = await Make.Sync(client, Mappings(), new TrackerSyncConfiguration { UseShokoLinks = false }).SyncAccountAsync(Account(), "user", snapshot, TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.NoTarget], outcomes);
+        Assert.Null(fake.Media[58518].Status);
+    }
+
+    [Fact]
     public async Task GetMedia_ReadsTheListStatus()
     {
         var (client, fake) = MalMake.Client();
@@ -369,9 +409,14 @@ public class MalDailyRefreshTests
 
 public class BothTrackersTests
 {
-    private sealed record World(SyncQueue Queue, FakeAnilist Anilist, FakeMal Mal, FakeShoko Shoko, MemoryStore Store, ManualClock Clock);
+    private sealed record World(SyncQueue Queue, FakeAnilist Anilist, FakeMal Mal, FakeShoko Shoko, MemoryStore Store, ManualClock Clock)
+    {
+        public Dictionary<int, IReadOnlyList<MappingTarget>> MalMap { get; init; } = [];
 
-    private static World Setup(Action<TrackerSyncUserConfiguration> settings, RecentSyncLog? recent = null)
+        public PluginStateStore State { get; init; } = PluginStateStore.InMemory(NullLogger.Instance);
+    }
+
+    private static World Setup(Action<TrackerSyncUserConfiguration> settings, RecentSyncLog? recent = null, bool malMapped = true)
     {
         var config = MalMake.Config();
         var shoko = new FakeShoko();
@@ -384,8 +429,9 @@ public class BothTrackersTests
         var mappings = new ProviderMappings(new()
         {
             [TrackerIDs.Anilist] = new() { [10] = [MappingTarget.Identity(100)] },
-            [TrackerIDs.MyAnimeList] = new() { [10] = [MappingTarget.Identity(5100)] },
+            [TrackerIDs.MyAnimeList] = malMapped ? new() { [10] = [MappingTarget.Identity(5100)] } : new(),
         });
+        var state = PluginStateStore.InMemory(NullLogger.Instance);
         var store = new MemoryStore();
         var own = new TrackerSyncUserConfiguration
         {
@@ -399,8 +445,8 @@ public class BothTrackersTests
             SyncQueue.AnilistLane(Make.Sync(anilist, mappings, config), store, () => config, NullLogger.Instance),
             SyncQueue.MalLane(Make.Sync(mal, mappings, config), new MalAccountSource(mal, store, () => config, clock, NullLogger.Instance)),
         };
-        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, lanes, clock, NullLogger.Instance, recent: recent);
-        return new(queue, anilistFake, malFake, shoko, store, clock);
+        var queue = new SyncQueue(shoko.UserData.Object, shoko.Users.Object, shoko.Metadata.Object, () => config, lanes, clock, NullLogger.Instance, state, recent);
+        return new(queue, anilistFake, malFake, shoko, store, clock) { MalMap = mappings.For(TrackerIDs.MyAnimeList), State = state };
     }
 
     private static async Task Watch(World w, params int[] episodes)
@@ -412,6 +458,76 @@ public class BothTrackersTests
         }
 
         await w.Queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+    }
+
+    private static async Task Tick(World w, TimeSpan forward)
+    {
+        w.Clock.Now += forward;
+        await w.Queue.ProcessDueAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task NoMalEntry_IsTriedAgain_AndSyncedOnceTheMappingHasIt()
+    {
+        var recent = new RecentSyncLog();
+        var w = Setup(_ => { }, recent, malMapped: false);
+        await Watch(w, 11);
+        await Tick(w, TimeSpan.FromSeconds(16));
+
+        Assert.Equal(1, w.Anilist.Media[100].Progress);
+        Assert.Null(w.Mal.Media[5100].Status);
+        Assert.Equal(1, w.State.MissedCount);
+        Assert.Single(recent.Get(1), l => l.Tracker == "MyAnimeList" && l.Result == "no matching entry; skipped");
+
+        // Not due yet: nothing tried.
+        await Tick(w, TimeSpan.FromHours(1));
+        Assert.Null(w.Mal.Media[5100].Status);
+
+        // The mapping file gains the entry; the next try (6 h after the miss) sends it, to MAL only.
+        w.MalMap[10] = [MappingTarget.Identity(5100)];
+        var anilistMutations = w.Anilist.Mutations.Count;
+        await Tick(w, TimeSpan.FromHours(5));
+        await Tick(w, TimeSpan.FromSeconds(1));
+
+        Assert.Equal(1, w.Mal.Media[5100].Watched);
+        Assert.Equal(anilistMutations, w.Anilist.Mutations.Count);
+        Assert.Equal(0, w.State.MissedCount);
+        Assert.Contains(recent.Get(1), l => l.Tracker == "MyAnimeList" && l.Result.EndsWith("(entry found on a later try)"));
+    }
+
+    [Fact]
+    public async Task StillNoEntry_IsTriedQuietly_AndGivenUpAfter30Days()
+    {
+        var recent = new RecentSyncLog();
+        var w = Setup(_ => { }, recent, malMapped: false);
+        await Watch(w, 11);
+        await Tick(w, TimeSpan.FromSeconds(16));
+
+        for (var i = 0; i < 4; i++)
+            await Tick(w, TimeSpan.FromHours(6) + TimeSpan.FromMinutes(1));
+
+        // Listed once, not once per try.
+        Assert.Single(recent.Get(1), l => l.Tracker == "MyAnimeList" && l.Result == "no matching entry; skipped");
+        Assert.Equal(1, w.State.MissedCount);
+
+        await Tick(w, TimeSpan.FromDays(31));
+        Assert.Equal(0, w.State.MissedCount);
+        Assert.Equal(0, w.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task NeverSyncThisSeries_StopsTheTries()
+    {
+        var w = Setup(_ => { }, malMapped: false);
+        await Watch(w, 11);
+        await Tick(w, TimeSpan.FromSeconds(16));
+        Assert.Equal(1, w.State.MissedCount);
+
+        w.Store.Data[1].ExcludedAnidbIDs = [10];
+        await Tick(w, TimeSpan.FromHours(6) + TimeSpan.FromMinutes(1));
+
+        Assert.Equal(0, w.State.MissedCount);
+        Assert.Null(w.Mal.Media[5100].Status);
     }
 
     [Fact]

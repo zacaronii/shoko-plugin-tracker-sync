@@ -23,7 +23,11 @@ namespace Shoko.Plugin.TrackerSync;
 /// <param name="LinkedMediaIDs">Shoko's AniList links for it, best first.</param>
 /// <param name="Regular">The watched regular episodes and when each was last played.</param>
 /// <param name="Specials">The watched specials and when each was last played.</param>
-public sealed record WatchedSeries(int SeriesID, string Name, int AnidbAnimeID, IReadOnlyList<int> LinkedMediaIDs, IReadOnlyDictionary<int, DateTime?> Regular, IReadOnlyDictionary<int, DateTime?> Specials);
+public sealed record WatchedSeries(int SeriesID, string Name, int AnidbAnimeID, IReadOnlyList<int> LinkedMediaIDs, IReadOnlyDictionary<int, DateTime?> Regular, IReadOnlyDictionary<int, DateTime?> Specials)
+{
+    /// <summary>The MAL IDs on the AniList entries Shoko links the series to, best first.</summary>
+    public IReadOnlyList<int> LinkedMalIDs { get; init; } = [];
+}
 
 /// <summary>
 /// Every series a user has watched something of.
@@ -59,7 +63,7 @@ public sealed class ShokoWatchHistory(IMetadataService metadata, IUserDataServic
             }
 
             if (regular.Count > 0 || specials.Count > 0)
-                result.Add(new WatchedSeries(series.LocalID, series.Title, series.AnidbAnimeID, ShokoAdapter.GetLinkedAnilistIDs(series), regular, specials));
+                result.Add(new WatchedSeries(series.LocalID, series.Title, series.AnidbAnimeID, ShokoAdapter.GetLinkedAnilistIDs(series), regular, specials) { LinkedMalIDs = ShokoAdapter.GetLinkedMalIDs(series) });
         }
 
         return result;
@@ -284,7 +288,7 @@ public sealed class HistorySync : IHostedService
                     if (watched.Count is 0)
                         continue;
                     var mapped = await _mappings.GetAsync(series.AnidbAnimeID, tracker.ID, scope, cancellationToken).ConfigureAwait(false);
-                    var linked = tracker.ID == TrackerIDs.Anilist && scope is EpisodeScope.Regular ? series.LinkedMediaIDs : [];
+                    var linked = SyncRules.ShokoLinksFor(tracker.ID, scope, series.LinkedMediaIDs, series.LinkedMalIDs, mapped, watched.Keys);
                     var targets = Targets(linked, mapped, config.UseShokoLinks, watched.Keys);
                     if (targets.Count is 0)
                     {
@@ -297,7 +301,7 @@ public sealed class HistorySync : IHostedService
                     foreach (var target in targets)
                     {
                         var trigger = watched.Keys.Where(target.Contains).Max();
-                        candidates.Add(new Candidate(series, target, new SeriesSnapshot(series.Name, series.AnidbAnimeID, linked, watched, trigger, false, null, scope)));
+                        candidates.Add(new Candidate(series, target, new SeriesSnapshot(series.Name, series.AnidbAnimeID, series.LinkedMediaIDs, watched, trigger, false, null, scope) { LinkedMalIDs = series.LinkedMalIDs }));
                     }
                 }
             }
