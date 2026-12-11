@@ -545,3 +545,36 @@ public class QueueTests
         queue.OnEpisodeUserDataSaved(null, null!);
     }
 }
+
+public class MissedStateTests
+{
+    [Fact]
+    public void Misses_SurviveARestart_AndComeDueEverySixHours()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"tracker-sync-missed-{Guid.NewGuid():N}.json");
+        try
+        {
+            var start = new DateTimeOffset(2026, 12, 11, 12, 0, 0, TimeSpan.Zero);
+            var first = new PluginStateStore(file, NullLogger.Instance);
+            first.RecordMissed(1, TrackerIDs.MyAnimeList, 7, 0, 71, start - TimeSpan.FromMinutes(1), start);
+            first.Flush();
+
+            var reopened = new PluginStateStore(file, NullLogger.Instance);
+            Assert.Equal(1, reopened.MissedCount);
+            Assert.Empty(reopened.TakeDueMissed(start + TimeSpan.FromHours(5)));
+
+            var due = Assert.Single(reopened.TakeDueMissed(start + TimeSpan.FromHours(6)));
+            Assert.Equal((1, TrackerIDs.MyAnimeList, 7, 0, 71), (due.UserID, due.Tracker, due.SeriesID, due.Slot, due.EpisodeID));
+            Assert.Equal(start - TimeSpan.FromMinutes(1), due.EventAt);
+            // Taken: not due again until six more hours.
+            Assert.Empty(reopened.TakeDueMissed(start + TimeSpan.FromHours(7)));
+
+            reopened.ClearMissed(1, TrackerIDs.MyAnimeList, 7, 0);
+            Assert.Equal(0, reopened.MissedCount);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+}

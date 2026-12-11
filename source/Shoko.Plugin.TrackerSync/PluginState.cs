@@ -185,6 +185,91 @@ public sealed class PluginStateStore
             return _state.Sent.TryGetValue($"{userID}:{tracker}:{mediaID}", out var record) ? (record.Status, record.Progress) : null;
     }
 
+    // ---- Missed (no matching entry) -----------------------------------------
+
+    /// <summary>How long a series with no matching entry is checked again before it is given up.</summary>
+    public static readonly TimeSpan MissedLifetime = TimeSpan.FromDays(30);
+
+    /// <summary>How often a series with no matching entry is checked again.</summary>
+    public static readonly TimeSpan MissedRecheckInterval = TimeSpan.FromHours(6);
+
+    /// <summary>
+    /// Records that a watch found no entry on a tracker (the mapping file and
+    /// Shoko had none), so it can be tried again once the mapping file has
+    /// one. A later miss of the same series keeps the first time it missed.
+    /// </summary>
+    public void RecordMissed(int userID, string tracker, int seriesID, int slot, int episodeID, DateTimeOffset eventAt, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            var key = MissedKey(userID, tracker, seriesID, slot);
+            var old = _state.Missed.GetValueOrDefault(key);
+            _state.Missed[key] = new MissedRecord
+            {
+                UserID = userID,
+                Tracker = tracker,
+                SeriesID = seriesID,
+                Slot = slot,
+                EpisodeID = episodeID,
+                EventAt = eventAt,
+                Since = old?.Since ?? now,
+                LastChecked = now,
+            };
+            _dirty = true;
+        }
+    }
+
+    /// <summary>Forgets a miss: the series found its entry, or will not be synced.</summary>
+    public void ClearMissed(int userID, string tracker, int seriesID, int slot)
+    {
+        lock (_lock)
+        {
+            if (_state.Missed.Remove(MissedKey(userID, tracker, seriesID, slot)))
+                _dirty = true;
+        }
+    }
+
+    /// <summary>
+    /// The misses due for another try (last tried at least
+    /// <see cref="MissedRecheckInterval"/> ago), marked as tried now; misses
+    /// older than <see cref="MissedLifetime"/> are given up.
+    /// </summary>
+    public IReadOnlyList<MissedRecord> TakeDueMissed(DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            var due = new List<MissedRecord>();
+            foreach (var (key, record) in _state.Missed.ToList())
+            {
+                if (now - record.Since >= MissedLifetime)
+                {
+                    _state.Missed.Remove(key);
+                    _dirty = true;
+                }
+                else if (now - record.LastChecked >= MissedRecheckInterval)
+                {
+                    record.LastChecked = now;
+                    due.Add(record);
+                    _dirty = true;
+                }
+            }
+
+            return due;
+        }
+    }
+
+    /// <summary>The misses being tried again, for the tests and the logs.</summary>
+    public int MissedCount
+    {
+        get
+        {
+            lock (_lock)
+                return _state.Missed.Count;
+        }
+    }
+
+    private static string MissedKey(int userID, string tracker, int seriesID, int slot) => $"{userID}:{tracker}:{seriesID}:{slot}";
+
     // ---- File -------------------------------------------------------------
 
     /// <summary>
@@ -247,6 +332,36 @@ public sealed class PluginStateStore
         public Dictionary<string, UndoRecord> Undone { get; set; } = [];
 
         public Dictionary<string, SentRecord> Sent { get; set; } = [];
+
+        public Dictionary<string, MissedRecord> Missed { get; set; } = [];
+    }
+
+    /// <summary>A watch that found no entry on a tracker, tried again until it does.</summary>
+    public sealed class MissedRecord
+    {
+        /// <summary>The Shoko user.</summary>
+        public int UserID { get; set; }
+
+        /// <summary>The tracker (<see cref="TrackerIDs"/>).</summary>
+        public string Tracker { get; set; } = string.Empty;
+
+        /// <summary>The Shoko series.</summary>
+        public int SeriesID { get; set; }
+
+        /// <summary>The queue key's third part: 0 for regular episodes, -1 for specials.</summary>
+        public int Slot { get; set; }
+
+        /// <summary>The episode whose watch missed (the latest one).</summary>
+        public int EpisodeID { get; set; }
+
+        /// <summary>When that watch happened, so a retry keeps the time.</summary>
+        public DateTimeOffset EventAt { get; set; }
+
+        /// <summary>When the series first missed.</summary>
+        public DateTimeOffset Since { get; set; }
+
+        /// <summary>When it was last tried.</summary>
+        public DateTimeOffset LastChecked { get; set; }
     }
 
     /// <summary>The furthest the plugin sent to one tracker entry of a user.</summary>
@@ -312,6 +427,9 @@ public sealed class SavedJob
 
     /// <summary>The Shoko episodes whose save in this job was a rewatch.</summary>
     public List<int>? Repeats { get; set; }
+
+    /// <summary>Whether it is another try of a watch that found no entry.</summary>
+    public bool Recheck { get; set; }
 }
 
 /// <summary>

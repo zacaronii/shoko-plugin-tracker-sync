@@ -250,8 +250,11 @@ fails, the plugin keeps using the copy it already has.
 
 Only the entry that contains the watched episode is updated. When Shoko
 links only the first cour, an episode of the second is found through the
-mapping file. A series with no mapping is logged and skipped. If no mapping
-file could be had at all yet, the sync is retried, not skipped.
+mapping file. A series with no mapping is logged and skipped, and tried
+again every 6 hours for 30 days (only for the tracker that missed), so it
+syncs by itself once the daily mapping file has the entry; the tries that
+still find nothing are not listed again in Recent syncs. If no mapping file
+could be had at all yet, the sync is retried, not skipped.
 
 The mapping file's v3 ranges are honoured: `x`, `x-y` and open `x-` ranges,
 target ranges with gaps (`1-6,8-13`: source 7 is target 8), and the `|n`

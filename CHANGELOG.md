@@ -7,6 +7,11 @@
   MAL ID Shoko stores with the series' linked AniList entry, the same way
   AniList uses Shoko's link. Series the mapping file covers are unchanged.
   Turned off with "Use Shoko's AniList links", like the AniList side.
+- **Missed entries are tried again.** A watch that found no matching entry
+  is saved and tried again every 6 hours for 30 days, for that tracker only,
+  so it syncs by itself once the mapping file has the entry (it is
+  downloaded again daily). Kept across restarts; "Never sync this series"
+  stops it; the tries that still find nothing stay out of Recent syncs.
 - The Connect page no longer says nothing before going live is sent, now that
   Sync my history can send it (and no more double full stop after the time).
 
