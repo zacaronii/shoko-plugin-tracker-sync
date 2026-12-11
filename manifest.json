@@ -21,6 +21,25 @@
   "is_meta": false,
   "releases": [
     {
+      "version": "0.6.0",
+      "tag": "v0.6.0",
+      "released_at": "2026-12-11T23:22:35.6081816Z",
+      "channel": "Stable",
+      "release_notes": "0.6.0: MAL fallback from Shoko\u0027s AniList entry; missed entries tried again",
+      "is_meta": false,
+      "dependencies": [],
+      "archives": [
+        {
+          "runtime": "any",
+          "abstraction": "6.0.0",
+          "url": "https://github.com/zacaronii/shoko-plugin-tracker-sync/releases/download/v0.6.0/TrackerSync-v0.6.0-any.zip",
+          "checksum": "sha256:eb7e496dd988bf804e8cf050bb4f41f086e5afce31e17ef16b23f03632b87aab",
+          "packed_size": 207309,
+          "unpacked_size": 691162
+        }
+      ]
+    },
+    {
       "version": "0.5.0",
       "tag": "v0.5.0",
       "released_at": "2026-12-06T13:30:55.2910139Z",
