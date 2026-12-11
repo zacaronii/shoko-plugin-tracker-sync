@@ -242,8 +242,11 @@ fails, the plugin keeps using the copy it already has.
 - **AniList** first uses Shoko's own AniList links, when the AniList metadata
   plugin has linked the series. If the mapping file has episode ranges for
   the linked ID, those ranges are used. Otherwise it uses the mapping file.
-- **MyAnimeList** uses the mapping file's `mal:` entries. Shoko has no
-  MyAnimeList links.
+- **MyAnimeList** uses the mapping file's `mal:` entries. When the mapping
+  file has no entry for the watched episode (common for a newly airing
+  season), it falls back to the MAL ID that Shoko stores with the linked
+  AniList entry (its cross-source IDs, as of the last AniList refresh). A
+  series the mapping file covers syncs exactly as before.
 
 Only the entry that contains the watched episode is updated. When Shoko
 links only the first cour, an episode of the second is found through the

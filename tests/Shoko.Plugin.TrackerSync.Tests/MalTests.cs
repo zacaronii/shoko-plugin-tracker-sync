@@ -20,6 +20,46 @@ public class MalClientTests
         => Make.Sync(client, Mappings(), logger: log).SyncAccountAsync(account, "user", Make.Snapshot(10, watched, trigger, repeat), TestContext.Current.CancellationToken);
 
     [Fact]
+    public async Task NoMapping_UsesTheMalIDFromShokosAnilistData()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[58518] = new() { Episodes = 12 };
+        var snapshot = Make.Snapshot(20, [1, 2], 2) with { LinkedMalIDs = [58518] };
+
+        var outcomes = await Make.Sync(client, Mappings()).SyncAccountAsync(Account(), "user", snapshot, TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.Sent], outcomes);
+        Assert.Equal(2, fake.Media[58518].Watched);
+    }
+
+    [Fact]
+    public async Task Mapping_WinsOverTheMalIDFromShokosAnilistData()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12 };
+        fake.Media[9999] = new() { Episodes = 12 };
+        var snapshot = Make.Snapshot(10, [1], 1) with { LinkedMalIDs = [9999] };
+
+        await Make.Sync(client, Mappings()).SyncAccountAsync(Account(), "user", snapshot, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, fake.Media[5100].Watched);
+        Assert.Null(fake.Media[9999].Status);
+    }
+
+    [Fact]
+    public async Task ShokoLinksOff_LeavesMalWithNoTarget()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[58518] = new() { Episodes = 12 };
+        var snapshot = Make.Snapshot(20, [1], 1) with { LinkedMalIDs = [58518] };
+
+        var outcomes = await Make.Sync(client, Mappings(), new TrackerSyncConfiguration { UseShokoLinks = false }).SyncAccountAsync(Account(), "user", snapshot, TestContext.Current.CancellationToken);
+
+        Assert.Equal([SyncOutcome.NoTarget], outcomes);
+        Assert.Null(fake.Media[58518].Status);
+    }
+
+    [Fact]
     public async Task GetMedia_ReadsTheListStatus()
     {
         var (client, fake) = MalMake.Client();

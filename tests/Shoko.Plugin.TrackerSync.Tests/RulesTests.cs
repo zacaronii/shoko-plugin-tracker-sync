@@ -290,3 +290,35 @@ public class TargetTests
         Assert.Equal([new MappingTarget(3, 13, null, 1)], targets.Where(t => t.Contains(13)));
     }
 }
+
+public class ShokoLinkRuleTests
+{
+    private static readonly IReadOnlyList<int> Anilist = [176314];
+    private static readonly IReadOnlyList<int> Mal = [58518];
+
+    [Fact]
+    public void Anilist_AlwaysGetsShokosLinks()
+    {
+        Assert.Equal(Anilist, SyncRules.ShokoLinksFor(TrackerIDs.Anilist, EpisodeScope.Regular, Anilist, Mal, [MappingTarget.Identity(1)], [1]));
+        Assert.Equal(Anilist, SyncRules.ShokoLinksFor(TrackerIDs.Anilist, EpisodeScope.Regular, Anilist, Mal, [], [1]));
+    }
+
+    [Fact]
+    public void Mal_UsesTheStoredMalID_OnlyWhenTheMappingFileHasNothing()
+    {
+        Assert.Equal(Mal, SyncRules.ShokoLinksFor(TrackerIDs.MyAnimeList, EpisodeScope.Regular, Anilist, Mal, [], [2]));
+        // A mapping that covers the episode wins: the series syncs exactly as before.
+        Assert.Empty(SyncRules.ShokoLinksFor(TrackerIDs.MyAnimeList, EpisodeScope.Regular, Anilist, Mal, [MappingTarget.Identity(5100)], [2]));
+        // A mapping that stops short of the episode (an airing season mapped only so far) leaves the fallback.
+        Assert.Equal(Mal, SyncRules.ShokoLinksFor(TrackerIDs.MyAnimeList, EpisodeScope.Regular, Anilist, Mal, [new MappingTarget(5100, 1, 4, 1)], [6]));
+        // History: the fallback only when no watched episode is covered at all.
+        Assert.Empty(SyncRules.ShokoLinksFor(TrackerIDs.MyAnimeList, EpisodeScope.Regular, Anilist, Mal, [new MappingTarget(5100, 1, 4, 1)], [3, 6]));
+    }
+
+    [Fact]
+    public void Specials_NeverGetShokosLinks()
+    {
+        Assert.Empty(SyncRules.ShokoLinksFor(TrackerIDs.Anilist, EpisodeScope.Special, Anilist, Mal, [], [1]));
+        Assert.Empty(SyncRules.ShokoLinksFor(TrackerIDs.MyAnimeList, EpisodeScope.Special, Anilist, Mal, [], [1]));
+    }
+}

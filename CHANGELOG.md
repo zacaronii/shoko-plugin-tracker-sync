@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
+- **MyAnimeList fallback.** When the mapping file has no MyAnimeList entry
+  for an episode (usual for a newly airing season), MyAnimeList now uses the
+  MAL ID Shoko stores with the series' linked AniList entry, the same way
+  AniList uses Shoko's link. Series the mapping file covers are unchanged.
+  Turned off with "Use Shoko's AniList links", like the AniList side.
 - The Connect page no longer says nothing before going live is sent, now that
   Sync my history can send it (and no more double full stop after the time).
 

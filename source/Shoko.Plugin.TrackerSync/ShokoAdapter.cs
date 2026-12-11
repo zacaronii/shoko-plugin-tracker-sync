@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Shoko.Abstractions.Metadata;
+using Shoko.Abstractions.Metadata.Containers;
 using Shoko.Abstractions.Metadata.CrossReferences;
 using Shoko.Abstractions.Metadata.Enums;
 using Shoko.Abstractions.Metadata.Shoko;
@@ -93,6 +94,30 @@ public static class ShokoAdapter
             .Distinct()];
     }
 
+    /// <summary>The metadata source value of MyAnimeList IDs.</summary>
+    public const string MalSourceValue = "mal";
+
+    /// <summary>
+    /// The MyAnimeList IDs on the AniList entries Shoko links a series to
+    /// (the cross-source IDs Shoko keeps with its AniList data, as of its
+    /// last refresh), best first.
+    /// </summary>
+    public static IReadOnlyList<int> GetLinkedMalIDs(IShokoSeries series)
+    {
+        IEnumerable<IMetadataCrossReference> links = series.MetadataSeriesCrossReferences;
+        links = links.Concat(series.MetadataMovieCrossReferences);
+        return [.. links
+            .Where(link => link.Source.Value == AnilistSourceValue)
+            .OrderBy(link => link.Ordering)
+            .Select(link => link.Provider)
+            .OfType<IWithCrossSources>()
+            .SelectMany(entry => entry.CrossSourceIDs)
+            .Where(id => id.Source.Value == MalSourceValue)
+            .Select(id => id.TryGetNumericID<int>(out var mal) ? mal : 0)
+            .Where(mal => mal > 0)
+            .Distinct()];
+    }
+
     /// <summary>
     /// A Shoko time (stored as local time) as UTC.
     /// </summary>
@@ -143,6 +168,6 @@ public static class ShokoAdapter
             triggerData.LastPlayedAt.HasValue && rewatchedEpisodeIDs.Contains(trigger.LocalID),
             ToUtc(triggerData.LastPlayedAt),
             scope
-        ) { Rewatched = rewatched };
+        ) { Rewatched = rewatched, LinkedMalIDs = GetLinkedMalIDs(series) };
     }
 }
