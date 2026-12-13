@@ -334,6 +334,22 @@ public class TargetTests
     }
 
     [Fact]
+    public void ShokoLink_TheFileDoesNotKnow_IsNotTakenForALaterSeason()
+    {
+        // The file has the first season; Shoko links the new one, which the file does not have yet.
+        var mapped = new[] { new MappingTarget(1, 1, 12, 1) };
+        Assert.DoesNotContain(SyncRules.ResolveTargets([2], mapped, useShokoLinks: true, triggerEpisode: 13), t => t.Contains(13));
+        Assert.DoesNotContain(SyncRules.ResolveTargets([2], mapped, useShokoLinks: true), t => t.Contains(13));
+
+        // Once the file has the new season, its range is used, whatever Shoko links.
+        MappingTarget[] both = [.. mapped, new(2, 13, null, 1)];
+        Assert.Equal([both[1]], SyncRules.ResolveTargets([2], both, useShokoLinks: true, triggerEpisode: 13));
+        Assert.Equal([both[1]], SyncRules.ResolveTargets([3], both, useShokoLinks: true, triggerEpisode: 13).Where(t => t.Contains(13)));
+        // The same with the first season missing from the file.
+        Assert.Equal([both[1]], SyncRules.ResolveTargets([1], [both[1]], useShokoLinks: true, triggerEpisode: 13).Where(t => t.Contains(13)));
+    }
+
+    [Fact]
     public void ShokoLinksOff_UsesTheMapping()
     {
         var mapped = new[] { MappingTarget.Identity(999) };

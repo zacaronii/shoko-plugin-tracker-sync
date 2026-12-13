@@ -433,10 +433,13 @@ public sealed class SyncQueue : BackgroundService
         if (now < _nextRecheckScan)
             return;
         _nextRecheckScan = now + TimeSpan.FromMinutes(1);
-        foreach (var missed in _state.TakeDueMissed(now))
+        // A series that missed on both trackers is one job for both.
+        foreach (var series in _state.TakeDueMissed(now).GroupBy(m => (m.UserID, m.SeriesID, m.Slot)))
         {
-            var job = new Job(missed.UserID, missed.SeriesID, Waiting(missed.EpisodeID, missed.EventAt, [missed.Tracker]), now, 1, Recheck: true);
-            if (_pending.TryAdd((missed.UserID, missed.SeriesID, missed.Slot), job))
+            var job = series
+                .Select(m => new Job(m.UserID, m.SeriesID, Waiting(m.EpisodeID, m.EventAt, [m.Tracker]), now, 1, Recheck: true))
+                .Aggregate((first, next) => first.JoinedBy(next));
+            if (_pending.TryAdd(series.Key, job))
                 Interlocked.Increment(ref _jobsVersion);
         }
     }

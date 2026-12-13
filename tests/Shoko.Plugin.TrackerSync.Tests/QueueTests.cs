@@ -276,7 +276,7 @@ public class AdapterTests
         Assert.Null(ShokoAdapter.ResolveSettings("Someone", null, config));
     }
 
-    private static IMetadataSeriesCrossReference Link(string source, string id, int ordering, (string Source, string ID)[]? crossSources = null)
+    internal static IMetadataSeriesCrossReference Link(string source, string id, int ordering, (string Source, string ID)[]? crossSources = null)
     {
         var link = new Mock<IMetadataSeriesCrossReference>();
         var parsed = MetadataSource.Parse(source);

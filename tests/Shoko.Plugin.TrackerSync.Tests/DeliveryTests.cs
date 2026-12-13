@@ -486,4 +486,29 @@ public sealed class DeliveryTests : IDisposable
         Assert.Equal(1, _anilist.Media[First].Repeat);
         Assert.Equal(0, _queue.PendingCount);
     }
+
+    [Fact]
+    public async Task NewSeasonTheFileDoesNotHave_IsNotMarkedFinished_AndIsSentOnceTheFileHasIt()
+    {
+        const int NewSeason = 200;
+        // A season of two, finished airing; its first episode is AniDB's third.
+        _anilist.Media[NewSeason] = new() { Episodes = 2 };
+        _mal.Media[Mal + NewSeason] = new() { Episodes = 2 };
+        _mappings.For(TrackerIDs.Anilist)[10] = [new(First, 1, 2, 1)];
+        _mappings.For(TrackerIDs.MyAnimeList)[10] = [new(Mal + First, 1, 2, 1)];
+        _shoko.Links.Add(AdapterTests.Link("anilist", $"{NewSeason}", ordering: 0, crossSources: [("mal", $"{Mal + NewSeason}")]));
+        _shoko.Watch(11);
+        _shoko.Watch(12);
+
+        Watch(13);
+        await Process();
+        Assert.Equal((null, 0), OnAnilist(NewSeason));
+        Assert.Equal((null, 0), OnMal(NewSeason));
+
+        _mappings.For(TrackerIDs.Anilist)[10] = [new(First, 1, 2, 1), new(NewSeason, 3, null, 1)];
+        _mappings.For(TrackerIDs.MyAnimeList)[10] = [new(Mal + First, 1, 2, 1), new(Mal + NewSeason, 3, null, 1)];
+        await Process(TimeSpan.FromHours(6) + TimeSpan.FromMinutes(1));
+        Assert.Equal(("CURRENT", 1), OnAnilist(NewSeason));
+        Assert.Equal(("watching", 1), OnMal(NewSeason));
+    }
 }

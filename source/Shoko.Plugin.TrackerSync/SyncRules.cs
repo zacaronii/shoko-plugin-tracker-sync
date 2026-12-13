@@ -150,7 +150,10 @@ public static class SyncRules
     /// (refined by the mapping file's episode ranges when it has them), else
     /// the mapping file's targets. When the trigger episode is given and none
     /// of Shoko's linked targets covers it (Shoko links only the first cour,
-    /// say), the mapping file's targets that cover it are merged in.
+    /// say), the mapping file's targets that cover it are merged in. A linked
+    /// entry the mapping file does not know stands in for the file's first
+    /// entry of the series only: an episode past that is never taken for an
+    /// episode of the linked entry.
     /// </summary>
     /// <param name="linkedMediaIDs">Shoko's AniList links for the series.</param>
     /// <param name="mapped">The mapping file's targets for the series' AniDB anime.</param>
@@ -167,7 +170,7 @@ public static class SyncRules
                 if (ranges.Count > 0)
                     result.AddRange(ranges);
                 else if (linkedMediaIDs.Distinct().Count() is 1)
-                    result.Add(MappingTarget.Identity(id));
+                    result.Add(Unmapped(id, mapped));
             }
 
             if (result.Count > 0)
@@ -179,6 +182,17 @@ public static class SyncRules
         }
 
         return mapped;
+    }
+
+    // Taken episode for episode, up to where the file's first entry ends (or, when the file starts further on, begins).
+    private static MappingTarget Unmapped(int id, IReadOnlyList<MappingTarget> mapped)
+    {
+        if (mapped.MinBy(t => t.SourceStart) is not { } first)
+            return MappingTarget.Identity(id);
+        if (first.SourceStart > 1)
+            return MappingTarget.Identity(id) with { SourceEnd = first.SourceStart - 1 };
+        var ends = mapped.Where(t => t.MediaID == first.MediaID).Select(t => t.SourceEnd).ToList();
+        return MappingTarget.Identity(id) with { SourceEnd = ends.Contains(null) ? null : ends.Max() };
     }
 
     /// <summary>
