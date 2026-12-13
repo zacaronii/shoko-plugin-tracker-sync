@@ -16,8 +16,9 @@ namespace Shoko.Plugin.TrackerSync;
 /// undos that must stick, and the furthest each tracker entry was sent (so
 /// "Sync my history" never sends anything twice). Changes are kept in memory and written with
 /// <see cref="Flush"/>, through a temporary file that replaces the old one,
-/// so a crash mid-write never leaves a broken file. A missing or unreadable
-/// file starts empty. Never throws.
+/// so a crash mid-write never leaves a broken file. A missing file starts
+/// empty; so does one that cannot be read, which is kept under another name
+/// first and never written over. Never throws.
 /// </summary>
 public sealed class PluginStateStore
 {
@@ -36,13 +37,20 @@ public sealed class PluginStateStore
 
     private bool _dirty;
 
+    // The file could not be read nor moved aside: nothing is written over it.
+    private bool _unread;
+
+    private readonly Action<TimeSpan> _wait;
+
     /// <summary>
     /// Opens the store.
     /// </summary>
     /// <param name="file">The file; <c>null</c> keeps everything in memory only.</param>
     /// <param name="logger">The logger.</param>
-    public PluginStateStore(string? file, ILogger logger)
+    /// <param name="wait">Waits before a file that cannot be opened is tried again; <see cref="Thread.Sleep(TimeSpan)"/> unless a test swaps it.</param>
+    public PluginStateStore(string? file, ILogger logger, Action<TimeSpan>? wait = null)
     {
+        _wait = wait ?? Thread.Sleep;
         _file = file;
         _logger = logger;
         _state = Read();
@@ -335,6 +343,13 @@ public sealed class PluginStateStore
             _dirty = false;
             if (_file is null)
                 return;
+            if (_unread && !SetAside())
+            {
+                _dirty = true;
+                return;
+            }
+
+            _unread = false;
             json = JsonSerializer.Serialize(_state, JsonOptions);
         }
 
@@ -356,7 +371,7 @@ public sealed class PluginStateStore
             return new StateFile();
         try
         {
-            var state = JsonSerializer.Deserialize<StateFile>(File.ReadAllText(_file), JsonOptions) ?? new StateFile();
+            var state = JsonSerializer.Deserialize<StateFile>(ReadText(_file), JsonOptions) ?? new StateFile();
             state.Plays ??= [];
             state.Jobs ??= [];
             state.Undone ??= [];
@@ -368,7 +383,47 @@ public sealed class PluginStateStore
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Unable to read the Tracker Sync state from {File}; starting empty.", _file);
+            _unread = !SetAside();
+            if (_unread)
+                _logger.LogWarning("{File} could not be moved aside either; it is left as it is, and the Tracker Sync state is kept in memory only until it can be.", _file);
             return new StateFile();
+        }
+    }
+
+    // A file held by something else for a moment (a backup) is tried again.
+    private string ReadText(string file)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllText(file);
+            }
+            catch (Exception ex) when (attempt < 3 && ex is IOException or UnauthorizedAccessException)
+            {
+                _wait(TimeSpan.FromSeconds(1));
+            }
+        }
+    }
+
+    /// <summary>Keeps the unreadable file under another name, so a new one can be written.</summary>
+    private bool SetAside()
+    {
+        var aside = $"{_file}.unreadable-{DateTime.UtcNow:yyyyMMddHHmmssfff}";
+        try
+        {
+            if (File.Exists(_file))
+            {
+                File.Move(_file, aside);
+                _logger.LogWarning("The unreadable Tracker Sync state was kept as {File}.", aside);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Unable to move {File} aside.", _file);
+            return false;
         }
     }
 

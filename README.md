@@ -245,6 +245,9 @@ folder: the jobs still waiting, being sent or waiting for a retry (so a
 restart does not drop a watch), what it last saw of each episode (for rewatches), the undos
 that stick, the rewatches counted, and the furthest progress and status it
 sent to each entry (so Sync my history never sends anything twice). It is written through a temporary file that replaces it.
+A state file the plugin cannot read is tried again for two seconds, then kept
+next to the new one as `tracker-sync-state.json.unreadable-<time>`, and the
+log says so.
 
 ## Finding the entry
 
@@ -514,8 +517,10 @@ get 403.
 - **Server and network errors**, and answers that are not the tracker's own
   (a firewall's 403, a maintenance page). These are retried, then that
   tracker's sync is queued again after 5, 10, 20 minutes and so on, up to 3
-  hours apart, for 7 days after the watch. The other tracker is not asked
-  again. Recent syncs lists the first failure and how it ended. An episode
+  hours apart, for 7 days after the watch. Each waiting series has its own
+  waits, and in one round a tracker that does not answer is asked for one of
+  them only; so with many series waiting it can be asked every 5 minutes or so.
+  The other tracker is not asked again. Recent syncs lists the first failure and how it ended. An episode
   watched meanwhile joins the ones waiting. An undo is tried again for 2
   hours.
 - **Refused token.**
