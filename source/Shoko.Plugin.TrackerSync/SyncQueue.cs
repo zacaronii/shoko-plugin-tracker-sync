@@ -669,8 +669,8 @@ public sealed class SyncQueue : BackgroundService
         }
 
         // Shoko's watched state as the undo leaves it; the undo sticks until it changes.
-        var watchedState = _metadata.GetShokoSeriesByID(job.SeriesID) is { } series
-            ? ShokoAdapter.BuildSnapshot(series, episode, user, _userData).WatchedState
+        var now = _metadata.GetShokoSeriesByID(job.SeriesID) is { } series
+            ? ShokoAdapter.BuildSnapshot(series, episode, user, _userData)
             : null;
 
         foreach (var lane in lanes)
@@ -687,13 +687,13 @@ public sealed class SyncQueue : BackgroundService
 
                 try
                 {
-                    await UndoOnLaneAsync(lane, account, user, job, seriesName, number, scope, watchedState, cancellationToken).ConfigureAwait(false);
+                    await UndoOnLaneAsync(lane, account, user, job, seriesName, number, scope, now, cancellationToken).ConfigureAwait(false);
                 }
                 catch (TrackerAuthException) when (lane.ForceRefresh is not null)
                 {
                     account = await lane.ForceRefresh(user, cancellationToken).ConfigureAwait(false);
                     if (account is not null)
-                        await UndoOnLaneAsync(lane, account, user, job, seriesName, number, scope, watchedState, cancellationToken).ConfigureAwait(false);
+                        await UndoOnLaneAsync(lane, account, user, job, seriesName, number, scope, now, cancellationToken).ConfigureAwait(false);
                 }
 
                 left.Finish(lane.ID);
@@ -725,7 +725,7 @@ public sealed class SyncQueue : BackgroundService
         }
     }
 
-    private async Task UndoOnLaneAsync(TrackerLane lane, TrackerAccount account, IUser user, Job job, string seriesName, int number, EpisodeScope scope, string? watchedState, CancellationToken cancellationToken)
+    private async Task UndoOnLaneAsync(TrackerLane lane, TrackerAccount account, IUser user, Job job, string seriesName, int number, EpisodeScope scope, SeriesSnapshot? now, CancellationToken cancellationToken)
     {
         var name = lane.Sync.Tracker.Name;
         if (_metadata.GetShokoSeriesByID(job.SeriesID) is { } excludedSeries && account.Excluded.Contains(excludedSeries.AnidbAnimeID))
@@ -772,7 +772,7 @@ public sealed class SyncQueue : BackgroundService
                 continue;
             }
 
-            var what = record.Change.Prior is null ? "delete the list entry it added" : $"put the entry back to {record.Change.Prior.Describe()}";
+            var what = SyncService.KeptAfterUndo(record.Change, record.Change.After, now) is { } kept ? $"put the entry back to {kept.Describe()}" : record.Change.Prior is null ? "delete the list entry it added" : $"put the entry back to {record.Change.Prior.Describe()}";
             if (account.DryRun)
             {
                 _logger.LogInformation("Dry run for {User}: {Series} episode {Episode} was unwatched; would undo the {Tracker} change to {MediaID} and {What}.", user.Username, seriesName, number, name, record.Change.MediaID, what);
@@ -784,13 +784,15 @@ public sealed class SyncQueue : BackgroundService
             lock (_sentLock)
                 laterOrSame = [.. _sent.Where(r => r.UserID == job.UserID && r.Tracker == lane.ID && r.Change.MediaID == record.Change.MediaID && r.Sequence >= record.Sequence)];
             var last = laterOrSame.Where(r => !r.Change.DryRun).MaxBy(r => r.Sequence) ?? record;
-            var outcome = await lane.Sync.UndoAsync(account, user.Username, seriesName, number, record.Change, last.Change.After, cancellationToken).ConfigureAwait(false);
-            if (outcome is SyncOutcome.Undone && watchedState is not null)
-                _state.RecordUndo(job.UserID, lane.ID, record.Change.MediaID, last.Change.After.Progress, watchedState, _time.GetUtcNow());
+            var (outcome, left) = await lane.Sync.UndoAsync(account, user.Username, seriesName, number, record.Change, last.Change.After, now, cancellationToken).ConfigureAwait(false);
+            if (outcome is SyncOutcome.Undone && now is not null)
+                _state.RecordUndo(job.UserID, lane.ID, record.Change.MediaID, last.Change.After.Progress, now.WatchedState, _time.GetUtcNow());
             if (outcome is SyncOutcome.Undone or SyncOutcome.LeftAlone or SyncOutcome.UpToDate or SyncOutcome.NotOnTracker)
             {
                 lock (_sentLock)
                     _sent.RemoveAll(r => laterOrSame.Contains(r));
+                if (left is not null)
+                    Remember(record with { Change = left });
             }
         }
     }

@@ -44,7 +44,11 @@ public enum SyncOutcome
 /// <param name="After">The entry as the change left it.</param>
 /// <param name="Episodes">The regular (AniDB) episode numbers whose watch the change carried: the trigger and every episode its progress step covered.</param>
 /// <param name="DryRun">Whether it was only logged.</param>
-public sealed record SentChange(int MediaID, TrackerEntry? Prior, TrackerEntry After, IReadOnlySet<int> Episodes, bool DryRun);
+public sealed record SentChange(int MediaID, TrackerEntry? Prior, TrackerEntry After, IReadOnlySet<int> Episodes, bool DryRun)
+{
+    /// <summary>The runs of the series on the entry, the one the change was planned for first: what an undo counts the episodes still watched with.</summary>
+    public IReadOnlyList<MappingTarget> Runs { get; init; } = [];
+}
 
 /// <summary>
 /// What a sync did for one target, with the change it made.
@@ -307,7 +311,9 @@ public sealed class SyncService
     /// back to what they were before (clearing a date that was empty). Only when the entry still shows what the
     /// plugin last set, so an edit made on the tracker since is never
     /// overwritten; and an entry the user scored or wrote notes on is never
-    /// deleted. This is the one place progress is lowered.
+    /// deleted. When earlier episodes of the change are still watched, the
+    /// entry stays, at their progress (see <see cref="KeptAfterUndo"/>). This
+    /// is the one place progress is lowered.
     /// </summary>
     /// <param name="account">The user's account on this tracker.</param>
     /// <param name="username">The Shoko username, for the log.</param>
@@ -315,48 +321,81 @@ public sealed class SyncService
     /// <param name="episodeNumber">The unwatched episode, for the log.</param>
     /// <param name="change">The change to undo.</param>
     /// <param name="expected">The entry as the plugin last set it.</param>
+    /// <param name="now">What is watched of the series now; <c>null</c> when it is gone.</param>
     /// <param name="cancellationToken">Stops the undo.</param>
+    /// <returns>What happened, with the part of the change that stays, for a later unwatch.</returns>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
-    public async Task<SyncOutcome> UndoAsync(TrackerAccount account, string username, string seriesName, int episodeNumber, SentChange change, TrackerEntry expected, CancellationToken cancellationToken)
+    public async Task<SyncResult> UndoAsync(TrackerAccount account, string username, string seriesName, int episodeNumber, SentChange change, TrackerEntry expected, SeriesSnapshot? now, CancellationToken cancellationToken)
     {
         var token = account.Token;
         var media = await _client.GetMediaAsync(token, change.MediaID, cancellationToken).ConfigureAwait(false);
         if (media is null)
         {
             _logger.LogWarning("Unwatch of {Series} episode {Episode} for {User}: {Tracker} has no anime {MediaID} any more; nothing undone.", seriesName, episodeNumber, username, _client.Name, change.MediaID);
-            return SyncOutcome.NotOnTracker;
+            return new(SyncOutcome.NotOnTracker);
         }
 
         var current = media.Entry;
         if (current is null || !SameState(current, expected))
         {
             _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} entry {MediaID} was changed since the plugin set it ({Expected}); it has {Current}, so it is left alone.", seriesName, episodeNumber, username, _client.Name, change.MediaID, expected.Describe(), Describe(media));
-            return SyncOutcome.LeftAlone;
+            return new(SyncOutcome.LeftAlone);
         }
 
         if (change.Prior is null && current.HasUserMarks)
         {
             _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} entry {MediaID} the plugin added has a score or notes by now, so it is left alone.", seriesName, episodeNumber, username, _client.Name, change.MediaID);
-            return SyncOutcome.LeftAlone;
+            return new(SyncOutcome.LeftAlone);
         }
 
-        if (change.Prior is null)
+        var kept = KeptAfterUndo(change, expected, now);
+        if (kept is null && change.Prior is null)
         {
             await _client.DeleteEntryAsync(token, media, cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("Undid {Tracker} change for {User}: {Series} episode {Episode} was unwatched, so the list entry the plugin added for {MediaID} was deleted (it had {Current}).", _client.Name, username, seriesName, episodeNumber, change.MediaID, Describe(media));
-            return SyncOutcome.Undone;
+            return new(SyncOutcome.Undone);
         }
 
-        var restore = RestoreUpdate(change.Prior, current, media.ID);
+        // With episodes of the change still watched, those can be undone later.
+        var back = kept ?? change.Prior!;
+        var left = kept is null ? null : change with { After = kept, Episodes = change.Episodes.Where(now!.Watched.ContainsKey).ToHashSet() };
+        var restore = RestoreUpdate(back, current, media.ID);
         if (restore is null)
         {
-            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: {Tracker} {MediaID} already shows {Prior}; nothing to undo.", seriesName, episodeNumber, username, _client.Name, change.MediaID, change.Prior.Describe());
-            return SyncOutcome.UpToDate;
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: {Tracker} {MediaID} already shows {Back}; nothing to undo.", seriesName, episodeNumber, username, _client.Name, change.MediaID, back.Describe());
+            return new(SyncOutcome.UpToDate, left);
         }
 
         await _client.SaveEntryAsync(token, restore, cancellationToken).ConfigureAwait(false);
-        _logger.LogInformation("Undid {Tracker} change for {User}: {Series} episode {Episode} was unwatched, so {MediaID} was put back to {Prior} ({Update}); it had {Current}.", _client.Name, username, seriesName, episodeNumber, change.MediaID, change.Prior.Describe(), restore, Describe(media));
-        return SyncOutcome.Undone;
+        _logger.LogInformation("Undid {Tracker} change for {User}: {Series} episode {Episode} was unwatched, so {MediaID} was put back to {Back} ({Update}); it had {Current}.", _client.Name, username, seriesName, episodeNumber, change.MediaID, back.Describe(), restore, Describe(media));
+        return new(SyncOutcome.Undone, left);
+    }
+
+    /// <summary>
+    /// The entry an undo leaves when earlier episodes of the change are
+    /// still watched (episodes 1 to 3 went out as one change, and 3 is
+    /// unwatched): at the progress they reach, never above what the plugin
+    /// set. <c>null</c> when nothing above the progress from before the change
+    /// is left, or the change was made to a completed entry: then the change
+    /// is taken back as a whole.
+    /// </summary>
+    /// <param name="change">The change to undo.</param>
+    /// <param name="expected">The entry as the plugin last set it.</param>
+    /// <param name="now">What is watched of the series now.</param>
+    internal static TrackerEntry? KeptAfterUndo(SentChange change, TrackerEntry expected, SeriesSnapshot? now)
+    {
+        if (now is null || change.Runs.Count is 0 || change.Prior is { Status: ListStatus.Completed })
+            return null;
+        var before = change.Prior?.Progress ?? 0;
+        var progress = Math.Min(expected.Progress, SyncRules.ComputeProgress(change.Runs[0], now with { Related = now.RelatedTo(change.Runs[0], change.Runs) }, before));
+        if (progress <= before)
+            return null;
+        return new TrackerEntry(
+            expected.Status is not ListStatus.Completed ? expected.Status : change.Prior is { Status: ListStatus.Repeating } ? ListStatus.Repeating : ListStatus.Current,
+            progress,
+            change.Prior?.Repeat ?? 0,
+            expected.StartedAt,
+            change.Prior?.CompletedAt ?? FuzzyDate.None);
     }
 
     // Everything the plugin sets; the entry's ID and the user's own marks are not compared.
@@ -386,7 +425,8 @@ public sealed class SyncService
         var before = prior?.Progress ?? 0;
         var after = update.Progress ?? before;
         var episodes = new HashSet<int> { snapshot.TriggerEpisodeNumber };
-        foreach (var run in snapshot.Related.Select(r => r.Target).Where(t => t.Scope == snapshot.Scope).Prepend(target))
+        List<MappingTarget> runs = [target, .. snapshot.Related.Select(r => r.Target)];
+        foreach (var run in runs.Where(t => t.Scope == snapshot.Scope))
         {
             foreach (var number in snapshot.Watched.Keys)
             {
@@ -401,7 +441,7 @@ public sealed class SyncService
             update.Repeat ?? prior?.Repeat ?? 0,
             update.StartedAt ?? prior?.StartedAt ?? FuzzyDate.None,
             update.CompletedAt ?? prior?.CompletedAt ?? FuzzyDate.None);
-        return new SentChange(media.ID, prior, left, episodes, dryRun);
+        return new SentChange(media.ID, prior, left, episodes, dryRun) { Runs = runs };
     }
 
     /// <summary>Episodes as shown: S1 for a special.</summary>

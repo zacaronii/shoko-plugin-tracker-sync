@@ -218,6 +218,11 @@ How it decides:
   then 2, then unwatch 2: the entry goes back to progress 1. Unwatch 1 as well
   and the entry the plugin created is deleted. Unwatching 1 while 2 is still
   watched also undoes the change for 2, since it was built on the first one.
+- When one change carried several episodes, the ones before the unwatched
+  episode stay. Mark 1 to 3, then unwatch 3: the entry goes to progress 2
+  and is neither deleted nor put back to before. A change that started a
+  rewatch is the exception: it is taken back as a whole, so the entry is
+  completed again.
 - The undo only happens when the entry still shows what the plugin last set
   (status, progress, rewatch count and dates). If you changed it on the site
   in the meantime, it is left alone and logged. An entry the plugin added is
@@ -225,7 +230,7 @@ How it decides:
 - An episode watched again before the undo ran is not undone.
 - Outside the window, or with the window off, an unwatch changes nothing, as
   before, and the log says why. In dry run, the log says what would be undone.
-- This is the only time the plugin lowers progress, and only back to the
+- This is the only time the plugin lowers progress, and never below the
   recorded state.
 - An undo sticks: the plugin does not send the undone change again (a player
   reporting the episode again, a retry) until an episode of that series is
