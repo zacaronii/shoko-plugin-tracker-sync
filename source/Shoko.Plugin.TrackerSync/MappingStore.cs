@@ -44,7 +44,7 @@ public interface IMappingSource
 
 /// <summary>
 /// Keeps the mapping file in the plugin's cache folder, downloads it again
-/// once it is older than the configured age, and keeps the old copy when a
+/// once it is older than the configured age (or damaged), and keeps the old copy when a
 /// download fails. A lookup throws only <see cref="MappingsUnavailableException"/>,
 /// when no mapping file could be had at all, so the sync is retried rather
 /// than taken for an unmapped series.
@@ -60,6 +60,13 @@ public sealed class MappingStore : IMappingSource
 
     // With no mapping file at all, the next download is tried sooner.
     internal static readonly TimeSpan NothingLoadedBackoff = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// How long a whole download may take. The client's own timeout stops at
+    /// the headers, so without it a connection that dies while the file comes
+    /// in would hold up every sync for good.
+    /// </summary>
+    internal TimeSpan DownloadLimit { get; init; } = TimeSpan.FromMinutes(5);
 
     private readonly IHttpClientFactory _httpClients;
 
@@ -139,9 +146,8 @@ public sealed class MappingStore : IMappingSource
             var config = _config();
             var maxAge = TimeSpan.FromHours(Math.Max(1, config.MappingsRefreshHours));
             var file = new FileInfo(_cacheFile);
-            if (file.Exists && now - new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero) < maxAge)
+            if (file.Exists && now - new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero) < maxAge && TryReadFile())
             {
-                _mappings ??= ReadFile();
                 _nextCheck = new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero) + maxAge;
                 return _mappings;
             }
@@ -155,17 +161,8 @@ public sealed class MappingStore : IMappingSource
             }
 
             // Keep what there is and try again later; sooner when there is nothing.
-            if (_mappings is null && file.Exists)
-            {
-                try
-                {
-                    _mappings = ReadFile();
-                }
-                catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-                {
-                    _logger.LogWarning(ex, "The cached mappings file could not be read.");
-                }
-            }
+            if (file.Exists)
+                TryReadFile();
 
             _nextCheck = now + (_mappings is null ? NothingLoadedBackoff : FailedDownloadBackoff);
             return _mappings;
@@ -173,6 +170,23 @@ public sealed class MappingStore : IMappingSource
         finally
         {
             _lock.Release();
+        }
+    }
+
+    // Loads the cached copy unless one is loaded already; a damaged copy is downloaded again, whatever its age.
+    private bool TryReadFile()
+    {
+        if (_mappings is not null)
+            return true;
+        try
+        {
+            _mappings = ReadFile();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "The cached mappings file could not be read.");
+            return false;
         }
     }
 
@@ -194,11 +208,13 @@ public sealed class MappingStore : IMappingSource
         }
 
         var temp = _cacheFile + ".download";
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(DownloadLimit);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
             using var client = _httpClients.CreateClient(HttpClientName);
-            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Downloading the AniList mappings failed: HTTP {Status}.", (int)response.StatusCode);
@@ -206,14 +222,25 @@ public sealed class MappingStore : IMappingSource
             }
 
             await using (var target = File.Create(temp))
-                await response.Content.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
+                await response.Content.CopyToAsync(target, limit.Token).ConfigureAwait(false);
 
-            // Check it parses before it replaces the cached copy.
+            // Check it parses, and is a mapping file at all, before it replaces the cached copy.
             await using (var check = File.OpenRead(temp))
-                AnimeMappings.Parse(check);
+            {
+                if (AnimeMappings.Parse(check).Count is 0)
+                {
+                    _logger.LogWarning("The downloaded mappings have no AniDB anime; they are not used.");
+                    return false;
+                }
+            }
 
             File.Move(temp, _cacheFile, overwrite: true);
             return true;
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("Downloading the AniList mappings failed: not finished after {Limit:0} minutes.", DownloadLimit.TotalMinutes);
+            return false;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
