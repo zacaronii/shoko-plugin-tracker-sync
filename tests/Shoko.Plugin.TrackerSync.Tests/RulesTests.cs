@@ -39,6 +39,81 @@ public class ProgressTests
         => Assert.Equal(12, SyncRules.ComputeProgress(new MappingTarget(500, 1, 12, 1), Enumerable.Range(1, 20)));
 }
 
+public class OffsetRunTests
+{
+    // Regular 1-12 are the entry's 1-12; special 1 is its 13.
+    private static readonly MappingTarget Regular = new(500, 1, 12, 1);
+    private static readonly MappingTarget Special = new(500, 1, 1, 13) { Scope = EpisodeScope.Special };
+    private static readonly MappingTarget[] Both = [Regular, Special];
+
+    private static TrackerMedia Media(ListStatus? status, int progress)
+        => new(500, 13, status is null ? null : new TrackerEntry(status, progress, 0, FuzzyDate.None, FuzzyDate.None));
+
+    private static EntryUpdate? Plan(TrackerMedia media, MappingTarget target, IEnumerable<int> watched, int trigger, int[] other, bool rewatch = false)
+    {
+        var snapshot = Make.Snapshot(1, watched, trigger, rewatch) with { Scope = target.Scope, WatchedOther = other };
+        return SyncRules.Plan(media, target, snapshot with { Related = snapshot.RelatedTo(target, Both) }, rewatch);
+    }
+
+    [Fact]
+    public void ASpecialAlone_NeverFillsInTheEpisodesBeforeIt()
+    {
+        var update = Plan(Media(null, 0), Special, [1], 1, []);
+        Assert.Equal(ListStatus.Current, update!.Status);
+        Assert.Null(update.Progress);
+        Assert.Null(Plan(Media(ListStatus.Current, 5), Special, [1], 1, []));
+    }
+
+    [Fact]
+    public void TheSpecialCounts_OnceTheEpisodesBeforeItDo()
+    {
+        // ...on the tracker.
+        Assert.Equal((ListStatus.Completed, 13), (Plan(Media(ListStatus.Current, 12), Special, [1], 1, [])! is var u ? (u.Status, u.Progress) : default));
+        // ...or in Shoko.
+        Assert.Equal(13, Plan(Media(ListStatus.Current, 3), Special, [1], 1, [.. Enumerable.Range(1, 12)])!.Progress);
+    }
+
+    [Fact]
+    public void TheSpecialWatchedFirst_IsTakenAlongByTheLastRegularEpisode()
+    {
+        var update = Plan(Media(ListStatus.Current, 11), Regular, Enumerable.Range(1, 12), 12, [1]);
+        Assert.Equal((ListStatus.Completed, 13), (update!.Status, update.Progress));
+        Assert.Equal(12, Plan(Media(ListStatus.Current, 11), Regular, Enumerable.Range(1, 12), 12, [])!.Progress);
+    }
+
+    [Fact]
+    public void ASpecialAlone_IsNoRewatchOfTheWholeEntry()
+    {
+        Assert.Null(Plan(Media(ListStatus.Completed, 13), Special, [1], 1, [], rewatch: true));
+        Assert.Null(Plan(Media(ListStatus.Repeating, 3), Special, [1], 1, [], rewatch: true));
+    }
+
+    [Fact]
+    public void RegularRunsWithAGapBetween_StopAtTheGap()
+    {
+        MappingTarget first = new(500, 1, 12, 1), second = new(500, 14, null, 13);
+        EntryUpdate? At(int[] watched)
+        {
+            var snapshot = Make.Snapshot(1, watched, watched[^1]);
+            return SyncRules.Plan(new TrackerMedia(500, 24, null), second, snapshot with { Related = snapshot.RelatedTo(second, [first, second]) }, false);
+        }
+
+        Assert.Null(At([14])!.Progress);
+        Assert.Equal(13, At([.. Enumerable.Range(1, 12), 14])!.Progress);
+    }
+
+    [Fact]
+    public void RegularRunAfterAPrologue_IsTakenAsItIs()
+    {
+        // AniDB lists the entry's first episode as a special: 1-40 are 2-41.
+        var regular = new MappingTarget(500, 1, 40, 2);
+        var prologue = new MappingTarget(500, 1, 1, 1) { Scope = EpisodeScope.Special };
+        var snapshot = Make.Snapshot(1, [1, 2], 2);
+        Assert.Equal(3, SyncRules.Plan(new TrackerMedia(500, 41, null), regular, snapshot with { Related = snapshot.RelatedTo(regular, [regular, prologue]) }, false)!.Progress);
+        Assert.Equal(3, SyncRules.Plan(new TrackerMedia(500, 41, null), regular, snapshot, false)!.Progress);
+    }
+}
+
 public class StatusTests
 {
     private static readonly MappingTarget Whole = MappingTarget.Identity(500);

@@ -143,6 +143,7 @@ public sealed class SyncService
 
         var config = _config();
         var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, snapshot.Scope, cancellationToken).ConfigureAwait(false);
+        var other = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, snapshot.Scope is EpisodeScope.Special ? EpisodeScope.Regular : EpisodeScope.Special, cancellationToken).ConfigureAwait(false);
         // Shoko's links come from the AniList metadata plugin: AniList entries, and for MAL the
         // MAL IDs stored on them (a fallback only, when the mapping file has nothing for the episode).
         var linked = SyncRules.ShokoLinksFor(_client.ID, snapshot.Scope, snapshot.LinkedMediaIDs, snapshot.LinkedMalIDs, mapped, [snapshot.TriggerEpisodeNumber]);
@@ -177,7 +178,7 @@ public sealed class SyncService
                 continue;
             }
 
-            var planned = Planner(media, target, snapshot, account.Options);
+            var planned = Planner(media, target, snapshot with { Related = snapshot.RelatedTo(target, mapped.Concat(other)) }, account.Options);
             // Whatever the rules planned, nothing is lowered or overwritten.
             var update = planned is null ? null : EntryGuard.Apply(media, planned);
             if (planned is not null && update != planned)

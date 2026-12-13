@@ -59,7 +59,9 @@ The same rules apply to both trackers.
   tracker already counts count too, so a user at 5 on the tracker who
   watches 6 gets 6. Progress never goes past the tracker's episode count.
   Specials count only where the mapping file maps AniDB specials to an entry
-  of their own (an OVA, say); credits, trailers and other extras never count.
+  (an OVA, say); a special mapped further into an entry (episode 13 of 13)
+  counts once the episodes before it do. Credits, trailers and other extras
+  never count.
 - **Status.**
 
   | Before | After | AniList | MyAnimeList |

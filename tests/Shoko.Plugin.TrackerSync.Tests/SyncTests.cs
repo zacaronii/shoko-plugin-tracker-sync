@@ -173,6 +173,23 @@ public class SyncServiceTests
     }
 
     [Fact]
+    public async Task SpecialMappedToTheLastEpisode_WatchedAlone_DoesNotCompleteTheEntry()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 13, Status = "CURRENT", Progress = 2 };
+        var mappings = new ProviderMappings(new()
+        {
+            [TrackerIDs.Anilist] = new() { [10] = [new MappingTarget(100, 1, 12, 1)] },
+            ["anilist:S"] = new() { [10] = [new MappingTarget(100, 1, 1, 13) { Scope = EpisodeScope.Special }] },
+        });
+        var special = Make.Snapshot(10, [1], 1) with { Scope = EpisodeScope.Special };
+
+        await Make.Sync(client, mappings).SyncAsync(Make.Settings(), "user", special, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("CURRENT", 2), (fake.Media[100].Status, fake.Media[100].Progress));
+    }
+
+    [Fact]
     public async Task MappedIDMissingOnAnilist()
     {
         var (client, _) = Make.Client();

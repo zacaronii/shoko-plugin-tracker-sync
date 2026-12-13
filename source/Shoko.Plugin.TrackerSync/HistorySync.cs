@@ -283,11 +283,12 @@ public sealed class HistorySync : IHostedService
                     continue;
                 }
 
-                foreach (var (scope, watched) in new[] { (EpisodeScope.Regular, series.Regular), (EpisodeScope.Special, series.Specials) })
+                var regular = await _mappings.GetAsync(series.AnidbAnimeID, tracker.ID, EpisodeScope.Regular, cancellationToken).ConfigureAwait(false);
+                var specials = await _mappings.GetAsync(series.AnidbAnimeID, tracker.ID, EpisodeScope.Special, cancellationToken).ConfigureAwait(false);
+                foreach (var (scope, watched, mapped, others) in new[] { (EpisodeScope.Regular, series.Regular, regular, series.Specials), (EpisodeScope.Special, series.Specials, specials, series.Regular) })
                 {
                     if (watched.Count is 0)
                         continue;
-                    var mapped = await _mappings.GetAsync(series.AnidbAnimeID, tracker.ID, scope, cancellationToken).ConfigureAwait(false);
                     var linked = SyncRules.ShokoLinksFor(tracker.ID, scope, series.LinkedMediaIDs, series.LinkedMalIDs, mapped, watched.Keys);
                     var targets = Targets(linked, mapped, config.UseShokoLinks, watched.Keys);
                     if (targets.Count is 0)
@@ -301,7 +302,8 @@ public sealed class HistorySync : IHostedService
                     foreach (var target in targets)
                     {
                         var trigger = watched.Keys.Where(target.Contains).Max();
-                        candidates.Add(new Candidate(series, target, new SeriesSnapshot(series.Name, series.AnidbAnimeID, series.LinkedMediaIDs, watched, trigger, false, null, scope) { LinkedMalIDs = series.LinkedMalIDs }));
+                        var snapshot = new SeriesSnapshot(series.Name, series.AnidbAnimeID, series.LinkedMediaIDs, watched, trigger, false, null, scope) { LinkedMalIDs = series.LinkedMalIDs, WatchedOther = [.. others.Keys] };
+                        candidates.Add(new Candidate(series, target, snapshot with { Related = snapshot.RelatedTo(target, regular.Concat(specials)) }));
                     }
                 }
             }

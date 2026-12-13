@@ -144,10 +144,18 @@ public static class ShokoAdapter
         var rewatched = new HashSet<int>();
         var scope = ScopeOf(trigger) ?? EpisodeScope.Regular;
         var watched = new Dictionary<int, DateTime?>();
+        var other = new HashSet<int>();
         foreach (var episode in series.Episodes)
         {
-            if (ScopeOf(episode) != scope)
+            if (ScopeOf(episode) is not { } its)
                 continue;
+            if (its != scope)
+            {
+                if (userData.GetEpisodeUserData(episode, user).LastPlayedAt.HasValue)
+                    other.Add(episode.EpisodeNumber);
+                continue;
+            }
+
             var data = userData.GetEpisodeUserData(episode, user);
             seen?.Invoke(episode, data);
             if (data.LastPlayedAt.HasValue)
@@ -168,6 +176,6 @@ public static class ShokoAdapter
             triggerData.LastPlayedAt.HasValue && rewatchedEpisodeIDs.Contains(trigger.LocalID),
             ToUtc(triggerData.LastPlayedAt),
             scope
-        ) { Rewatched = rewatched, LinkedMalIDs = GetLinkedMalIDs(series) };
+        ) { Rewatched = rewatched, WatchedOther = other, LinkedMalIDs = GetLinkedMalIDs(series) };
     }
 }
