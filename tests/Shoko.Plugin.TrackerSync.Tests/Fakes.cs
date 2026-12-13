@@ -26,6 +26,9 @@ internal sealed class FakeAnilist : HttpMessageHandler
         /// <summary>AniList's Media.status: FINISHED, RELEASING, ...</summary>
         public string MediaStatus { get; set; } = "FINISHED";
         public int EntryID { get; set; }
+        /// <summary>What only the user sets.</summary>
+        public double Score { get; set; }
+        public string? Notes { get; set; }
     }
 
     private int _nextEntryID = 9000;
@@ -141,7 +144,7 @@ internal sealed class FakeAnilist : HttpMessageHandler
         if (!Media.TryGetValue(mediaID, out var media))
             return Json("""{"data":{"Media":null},"errors":[{"message":"Not Found.","status":404}]}""", HttpStatusCode.NotFound);
         var entry = media.HasEntry
-            ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{{{DateJson(media.StartedAt)}}},"completedAt":{{{DateJson(media.CompletedAt)}}}}"""
+            ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{{{DateJson(media.StartedAt)}}},"completedAt":{{{DateJson(media.CompletedAt)}}},"score":{{{media.Score.ToString(System.Globalization.CultureInfo.InvariantCulture)}}},"notes":{{{(media.Notes is null ? "null" : "\"" + media.Notes + "\"")}}}}"""
             : "null";
         var episodes = media.Episodes?.ToString() ?? "null";
         return Json("{\"data\":{\"Media\":{\"id\":" + mediaID + ",\"episodes\":" + episodes + ",\"status\":\"" + media.MediaStatus + "\",\"mediaListEntry\":" + entry + "}}}");

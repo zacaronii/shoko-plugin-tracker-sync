@@ -297,6 +297,10 @@ public sealed class SyncQueue : BackgroundService
                 return;
             }
 
+            // An undo of this episode still waiting is off: it is watched after all.
+            if (_pending.TryRemove((e.User.LocalID, e.Episode.ShokoSeriesID, e.Episode.LocalID), out _))
+                Interlocked.Increment(ref _jobsVersion);
+
             // A tracker switched live outside the Connect page gets its "live since" now, so this watch counts.
             foreach (var lane in active)
                 MarkLive(lane, e.User, now);
@@ -468,7 +472,7 @@ public sealed class SyncQueue : BackgroundService
                         Remember(new SentRecord(job.UserID, lane.ID, job.SeriesID, change, _time.GetUtcNow(), 0, snapshot.Scope));
                     // Kept on disk, so "Sync my history" never sends it again.
                     if (result is { Outcome: SyncOutcome.Sent, Change: { } sent })
-                        _state.RecordSent(job.UserID, lane.ID, sent.MediaID, sent.AfterStatus, sent.AfterProgress, _time.GetUtcNow());
+                        _state.RecordSent(job.UserID, lane.ID, sent.MediaID, sent.After.Status, sent.After.Progress, _time.GetUtcNow());
                     // Another try that still finds nothing stays out of the recent syncs (it was listed once).
                     if (job.Recheck && result.Outcome is SyncOutcome.NoTarget)
                         continue;
@@ -522,6 +526,13 @@ public sealed class SyncQueue : BackgroundService
         var seriesName = _metadata.GetShokoSeriesByID(job.SeriesID)?.Title ?? $"series {job.SeriesID}";
         var number = episode.EpisodeNumber;
         var scope = ShokoAdapter.ScopeOf(episode) ?? EpisodeScope.Regular;
+        // Watched again since: the change stands, and undoing it late would take back the second watch.
+        if (_userData.GetEpisodeUserData(episode, user).LastPlayedAt.HasValue)
+        {
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: it was watched again since; nothing is undone.", seriesName, number, user.Username);
+            return [];
+        }
+
         // Shoko's watched state as the undo leaves it; the undo sticks until it changes.
         var watchedState = _metadata.GetShokoSeriesByID(job.SeriesID) is { } series
             ? ShokoAdapter.BuildSnapshot(series, episode, user, _userData).WatchedState
@@ -633,9 +644,9 @@ public sealed class SyncQueue : BackgroundService
             lock (_sentLock)
                 laterOrSame = [.. _sent.Where(r => r.UserID == job.UserID && r.Tracker == lane.ID && r.Change.MediaID == record.Change.MediaID && r.Sequence >= record.Sequence)];
             var last = laterOrSame.Where(r => !r.Change.DryRun).MaxBy(r => r.Sequence) ?? record;
-            var outcome = await lane.Sync.UndoAsync(account, user.Username, seriesName, number, record.Change, last.Change.AfterStatus, last.Change.AfterProgress, cancellationToken).ConfigureAwait(false);
+            var outcome = await lane.Sync.UndoAsync(account, user.Username, seriesName, number, record.Change, last.Change.After, cancellationToken).ConfigureAwait(false);
             if (outcome is SyncOutcome.Undone && watchedState is not null)
-                _state.RecordUndo(job.UserID, lane.ID, record.Change.MediaID, last.Change.AfterProgress, watchedState, _time.GetUtcNow());
+                _state.RecordUndo(job.UserID, lane.ID, record.Change.MediaID, last.Change.After.Progress, watchedState, _time.GetUtcNow());
             if (outcome is SyncOutcome.Undone or SyncOutcome.LeftAlone or SyncOutcome.UpToDate or SyncOutcome.NotOnTracker)
             {
                 lock (_sentLock)

@@ -521,6 +521,84 @@ public class SafetyTests
         Assert.Null(w.Mal.Media[5100].Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddedEntry_ScoredOrAnnotatedSince_IsNeverDeleted(bool score)
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        if (score)
+            (w.Anilist.Media[100].Score, w.Mal.Media[5100].Score) = (8.5, 8);
+        else
+            (w.Anilist.Media[100].Notes, w.Mal.Media[5100].Comments) = ("with friends", "with friends");
+
+        w.Clock.Now += TimeSpan.FromMinutes(2);
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("watching", 1), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+        Assert.Empty(w.Mal.Deletes);
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("has a score or notes")));
+    }
+
+    [Fact]
+    public async Task ADateChangedOnTheTrackerSince_IsLeftAlone()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        w.Anilist.Media[100].StartedAt = new FuzzyDate(2026, 1, 2);
+        w.Mal.Media[5100].StartDate = "2026-01-02";
+
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(("CURRENT", new FuzzyDate(2026, 1, 2)), (w.Anilist.Media[100].Status, w.Anilist.Media[100].StartedAt));
+        Assert.Equal("2026-01-02", w.Mal.Media[5100].StartDate);
+    }
+
+    [Fact]
+    public async Task WatchedAgainBeforeTheUndoRan_NothingIsUndone()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        var sends = Sends(w);
+
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Unwatch(w, 11);
+        Watch(w, 11);
+        await Process(w);
+
+        Assert.Equal(sends, Sends(w));
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(0, w.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task WatchedAgainByAnImport_WhileAFailedUndoWaits_NothingIsUndone()
+    {
+        var w = Setup(c => c.MalEnabled = false);
+        Watch(w, 11);
+        await Process(w);
+        for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+            w.Anilist.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.BadGateway));
+        Unwatch(w, 11);
+        await Process(w);
+        Assert.Equal(1, w.Queue.PendingCount);
+
+        // No event the plugin acts on tells of this one.
+        w.Shoko.Watch(11);
+        w.Clock.Now += SyncQueue.RetryDelay;
+        await Process(w);
+
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Contains(w.Log.Lines, l => l.Contains("watched again since"));
+    }
+
     [Fact]
     public async Task DryRun_LogsTheWouldUndo()
     {

@@ -44,7 +44,7 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
     /// <summary>The name of the <see cref="HttpClient"/> used.</summary>
     public const string HttpClientName = "tracker-sync-mal";
 
-    internal const string MediaFields = "id,num_episodes,status,my_list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date}";
+    internal const string MediaFields = "id,num_episodes,status,my_list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date,score,tags,comments}";
 
     private readonly Func<HttpClient> _http;
 
@@ -91,7 +91,10 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 Int(list["num_episodes_watched"]) ?? 0,
                 Int(list["num_times_rewatched"]) ?? 0,
                 ParseDate(Str(list["start_date"])),
-                ParseDate(Str(list["finish_date"])));
+                ParseDate(Str(list["finish_date"])))
+            {
+                HasUserMarks = Int(list["score"]) is > 0 || list["tags"] is JsonArray tags && tags.Any(t => !string.IsNullOrWhiteSpace(Str(t))) || !string.IsNullOrWhiteSpace(Str(list["comments"])),
+            };
         }
 
         var airing = Str(anime["status"]) is "currently_airing" or "not_yet_aired";

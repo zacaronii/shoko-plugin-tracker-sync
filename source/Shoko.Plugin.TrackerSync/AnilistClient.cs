@@ -64,6 +64,8 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
               repeat
               startedAt { year month day }
               completedAt { year month day }
+              score
+              notes
             }
           }
         }
@@ -136,6 +138,10 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                 ParseDate(e["startedAt"]),
                 ParseDate(e["completedAt"]),
                 e["id"]?.GetValue<int?>())
+            {
+                HasUserMarks = e["score"] is JsonValue score && score.TryGetValue<double>(out var points) && points > 0
+                    || e["notes"] is JsonValue notes && notes.TryGetValue<string>(out var note) && !string.IsNullOrWhiteSpace(note),
+            }
             : null;
         var airing = media["status"]?.GetValue<string>() is "RELEASING" or "NOT_YET_RELEASED";
         return new TrackerMedia(media["id"]?.GetValue<int>() ?? mediaID, media["episodes"]?.GetValue<int?>(), entry, airing);

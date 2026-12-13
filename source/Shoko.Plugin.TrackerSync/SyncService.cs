@@ -41,11 +41,10 @@ public enum SyncOutcome
 /// </summary>
 /// <param name="MediaID">The tracker's anime ID.</param>
 /// <param name="Prior">The entry before the change; <c>null</c> when the change created it.</param>
-/// <param name="AfterStatus">The status the change left.</param>
-/// <param name="AfterProgress">The progress the change left.</param>
+/// <param name="After">The entry as the change left it.</param>
 /// <param name="Episodes">The regular (AniDB) episode numbers whose watch the change carried: the trigger and every episode its progress step covered.</param>
 /// <param name="DryRun">Whether it was only logged.</param>
-public sealed record SentChange(int MediaID, TrackerEntry? Prior, ListStatus? AfterStatus, int AfterProgress, IReadOnlySet<int> Episodes, bool DryRun);
+public sealed record SentChange(int MediaID, TrackerEntry? Prior, TrackerEntry After, IReadOnlySet<int> Episodes, bool DryRun);
 
 /// <summary>
 /// What a sync did for one target, with the change it made.
@@ -211,18 +210,18 @@ public sealed class SyncService
     /// created it, else puts its status, progress, rewatch count and dates
     /// back to what they were before (clearing a date that was empty). Only when the entry still shows what the
     /// plugin last set, so an edit made on the tracker since is never
-    /// overwritten. This is the one place progress is lowered.
+    /// overwritten; and an entry the user scored or wrote notes on is never
+    /// deleted. This is the one place progress is lowered.
     /// </summary>
     /// <param name="account">The user's account on this tracker.</param>
     /// <param name="username">The Shoko username, for the log.</param>
     /// <param name="seriesName">The series, for the log.</param>
     /// <param name="episodeNumber">The unwatched episode, for the log.</param>
     /// <param name="change">The change to undo.</param>
-    /// <param name="expectedStatus">The status the plugin last set on the entry.</param>
-    /// <param name="expectedProgress">The progress the plugin last set on the entry.</param>
+    /// <param name="expected">The entry as the plugin last set it.</param>
     /// <param name="cancellationToken">Stops the undo.</param>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
-    public async Task<SyncOutcome> UndoAsync(TrackerAccount account, string username, string seriesName, int episodeNumber, SentChange change, ListStatus? expectedStatus, int expectedProgress, CancellationToken cancellationToken)
+    public async Task<SyncOutcome> UndoAsync(TrackerAccount account, string username, string seriesName, int episodeNumber, SentChange change, TrackerEntry expected, CancellationToken cancellationToken)
     {
         var token = account.Token;
         var media = await _client.GetMediaAsync(token, change.MediaID, cancellationToken).ConfigureAwait(false);
@@ -233,9 +232,15 @@ public sealed class SyncService
         }
 
         var current = media.Entry;
-        if (current is null || current.Status != expectedStatus || current.Progress != expectedProgress)
+        if (current is null || !SameState(current, expected))
         {
-            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} entry {MediaID} was changed since the plugin set it ({Expected}); it has {Current}, so it is left alone.", seriesName, episodeNumber, username, _client.Name, change.MediaID, $"{expectedStatus?.ToString().ToUpperInvariant() ?? "no status"} at {expectedProgress}", Describe(media));
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} entry {MediaID} was changed since the plugin set it ({Expected}); it has {Current}, so it is left alone.", seriesName, episodeNumber, username, _client.Name, change.MediaID, expected.Describe(), Describe(media));
+            return SyncOutcome.LeftAlone;
+        }
+
+        if (change.Prior is null && current.HasUserMarks)
+        {
+            _logger.LogInformation("Unwatch of {Series} episode {Episode} for {User}: the {Tracker} entry {MediaID} the plugin added has a score or notes by now, so it is left alone.", seriesName, episodeNumber, username, _client.Name, change.MediaID);
             return SyncOutcome.LeftAlone;
         }
 
@@ -257,6 +262,10 @@ public sealed class SyncService
         _logger.LogInformation("Undid {Tracker} change for {User}: {Series} episode {Episode} was unwatched, so {MediaID} was put back to {Prior} ({Update}); it had {Current}.", _client.Name, username, seriesName, episodeNumber, change.MediaID, change.Prior.Describe(), restore, Describe(media));
         return SyncOutcome.Undone;
     }
+
+    // Everything the plugin sets; the entry's ID and the user's own marks are not compared.
+    private static bool SameState(TrackerEntry a, TrackerEntry b)
+        => a.Status == b.Status && a.Progress == b.Progress && a.Repeat == b.Repeat && a.StartedAt == b.StartedAt && a.CompletedAt == b.CompletedAt;
 
     /// <summary>
     /// The update that puts an entry's status, progress, rewatch count and
@@ -287,7 +296,13 @@ public sealed class SyncService
                 episodes.Add(number);
         }
 
-        return new SentChange(media.ID, prior, update.Status ?? prior?.Status ?? ListStatus.Current, after, episodes, dryRun);
+        var left = new TrackerEntry(
+            update.Status ?? (prior is null ? ListStatus.Current : prior.Status),
+            after,
+            update.Repeat ?? prior?.Repeat ?? 0,
+            update.StartedAt ?? prior?.StartedAt ?? FuzzyDate.None,
+            update.CompletedAt ?? prior?.CompletedAt ?? FuzzyDate.None);
+        return new SentChange(media.ID, prior, left, episodes, dryRun);
     }
 
     internal static string EpisodeLabel(SeriesSnapshot snapshot)

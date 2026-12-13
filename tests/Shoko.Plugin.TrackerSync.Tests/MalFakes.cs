@@ -23,6 +23,9 @@ internal sealed class FakeMal : HttpMessageHandler
         public int Times { get; set; }
         public string? StartDate { get; set; }
         public string? FinishDate { get; set; }
+        /// <summary>What only the user sets.</summary>
+        public int Score { get; set; }
+        public string Comments { get; set; } = "";
         /// <summary>MAL's anime status: finished_airing, currently_airing, not_yet_aired.</summary>
         public string AiringStatus { get; set; } = "finished_airing";
     }
@@ -93,7 +96,7 @@ internal sealed class FakeMal : HttpMessageHandler
             var data = new List<JsonObject>();
             foreach (var (mid, a) in Media.Where(m => m.Value.Status is not null))
             {
-                var listStatus = new JsonObject { ["status"] = a.Status, ["score"] = 7, ["num_episodes_watched"] = a.Watched, ["is_rewatching"] = a.Rewatching, ["num_times_rewatched"] = a.Times };
+                var listStatus = new JsonObject { ["status"] = a.Status, ["score"] = a.Score, ["num_episodes_watched"] = a.Watched, ["is_rewatching"] = a.Rewatching, ["num_times_rewatched"] = a.Times };
                 if (a.StartDate is not null)
                     listStatus["start_date"] = a.StartDate;
                 if (a.FinishDate is not null)
@@ -141,7 +144,7 @@ internal sealed class FakeMal : HttpMessageHandler
 
         var list = anime.Status is null
             ? ""
-            : ",\"my_list_status\":{\"status\":\"" + anime.Status + "\",\"score\":7,\"num_episodes_watched\":" + anime.Watched + ",\"is_rewatching\":" + (anime.Rewatching ? "true" : "false") + ",\"num_times_rewatched\":" + anime.Times + (anime.StartDate is null ? "" : ",\"start_date\":\"" + anime.StartDate + "\"") + (anime.FinishDate is null ? "" : ",\"finish_date\":\"" + anime.FinishDate + "\"") + "}";
+            : ",\"my_list_status\":{\"status\":\"" + anime.Status + "\",\"score\":" + anime.Score + ",\"tags\":[],\"comments\":\"" + anime.Comments + "\",\"num_episodes_watched\":" + anime.Watched + ",\"is_rewatching\":" + (anime.Rewatching ? "true" : "false") + ",\"num_times_rewatched\":" + anime.Times + (anime.StartDate is null ? "" : ",\"start_date\":\"" + anime.StartDate + "\"") + (anime.FinishDate is null ? "" : ",\"finish_date\":\"" + anime.FinishDate + "\"") + "}";
         return Json("{\"id\":" + id + ",\"num_episodes\":" + (anime.Episodes ?? 0) + ",\"status\":\"" + anime.AiringStatus + "\"" + list + "}");
     }
 

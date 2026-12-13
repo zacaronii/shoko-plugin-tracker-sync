@@ -55,6 +55,13 @@ public sealed record FuzzyDate(int? Year, int? Month, int? Day)
 /// <param name="ID">The list entry's own ID, where the tracker has one (AniList); deleting the entry needs it.</param>
 public sealed record TrackerEntry(ListStatus? Status, int Progress, int Repeat, FuzzyDate StartedAt, FuzzyDate CompletedAt, int? ID = null)
 {
+    /// <summary>
+    /// Whether the entry carries something only the user puts there: a
+    /// score, notes, tags or comments. The plugin never sends those, so an
+    /// entry that has one is never deleted. Read with a single anime only.
+    /// </summary>
+    public bool HasUserMarks { get; init; }
+
     /// <summary>The status and progress, for the log.</summary>
     public string Describe() => $"{(Status is { } s ? s.ToString().ToUpperInvariant() : "no status")} at {Progress}";
 }
