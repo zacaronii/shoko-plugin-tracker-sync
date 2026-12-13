@@ -61,12 +61,8 @@ public sealed class MappingStore : IMappingSource
     // With no mapping file at all, the next download is tried sooner.
     internal static readonly TimeSpan NothingLoadedBackoff = TimeSpan.FromMinutes(2);
 
-    /// <summary>
-    /// How long a whole download may take. The client's own timeout stops at
-    /// the headers, so without it a connection that dies while the file comes
-    /// in would hold up every sync for good.
-    /// </summary>
-    internal TimeSpan DownloadLimit { get; init; } = TimeSpan.FromMinutes(5);
+    /// <summary>How long the download may send nothing before it is given up; tests lower it.</summary>
+    internal TimeSpan StallLimit { get; init; } = StallGuard.Limit;
 
     private readonly IHttpClientFactory _httpClients;
 
@@ -180,7 +176,9 @@ public sealed class MappingStore : IMappingSource
             return true;
         try
         {
-            _mappings = ReadFile();
+            if (ReadFile() is not { Count: > 0 } mappings)
+                throw new JsonException("It holds no mappings.");
+            _mappings = mappings;
             return true;
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
@@ -208,13 +206,11 @@ public sealed class MappingStore : IMappingSource
         }
 
         var temp = _cacheFile + ".download";
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(DownloadLimit);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
             using var client = _httpClients.CreateClient(HttpClientName);
-            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
+            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Downloading the AniList mappings failed: HTTP {Status}.", (int)response.StatusCode);
@@ -222,7 +218,13 @@ public sealed class MappingStore : IMappingSource
             }
 
             await using (var target = File.Create(temp))
-                await response.Content.CopyToAsync(target, limit.Token).ConfigureAwait(false);
+            {
+                await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                var chunk = new byte[81920];
+                int read;
+                while ((read = await StallGuard.ReadAsync(source, chunk, StallLimit, cancellationToken).ConfigureAwait(false)) > 0)
+                    await target.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            }
 
             // Check it parses, and is a mapping file at all, before it replaces the cached copy.
             await using (var check = File.OpenRead(temp))
@@ -236,11 +238,6 @@ public sealed class MappingStore : IMappingSource
 
             File.Move(temp, _cacheFile, overwrite: true);
             return true;
-        }
-        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            _logger.LogWarning("Downloading the AniList mappings failed: not finished after {Limit:0} minutes.", DownloadLimit.TotalMinutes);
-            return false;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
