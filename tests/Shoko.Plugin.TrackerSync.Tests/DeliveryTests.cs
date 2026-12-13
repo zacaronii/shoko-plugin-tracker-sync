@@ -43,6 +43,7 @@ public sealed class DeliveryTests : IDisposable
         _shoko.Clock = _clock;
         (_anilistClient, _anilist) = Make.Client();
         (_malClient, _mal) = MalMake.Client(_clock);
+        _anilist.Now = _mal.Now = () => _clock.Now;
         foreach (var (id, episodes) in new[] { (First, 2), (Second, 1), (Special, 1) })
         {
             _anilist.Media[id] = new() { Episodes = episodes };
@@ -404,5 +405,85 @@ public sealed class DeliveryTests : IDisposable
         Watch(12);
         await Process();
         Assert.Equal(("REPEATING", 2), OnAnilist(First));
+    }
+
+    [Theory]
+    [InlineData(11)]
+    [InlineData(11, 12)]
+    public async Task RewatchTheUserEnteredByHandDuringAnOutage_IsNotCountedTwice(params int[] episodes)
+    {
+        _store.Data[1].SyncRewatches = true;
+        Watch(11, 12);
+        await Process();
+        _clock.Now += TimeSpan.FromDays(3);
+        Fail(_anilist.Interjections, HttpStatusCode.Forbidden, 1000);
+        Fail(_mal.Interjections, HttpStatusCode.Forbidden, 1000);
+        Watch(episodes);
+        await Process();
+        Assert.Equal(1, _queue.PendingCount);
+
+        // The sites refuse the server only; the user raises the count in the browser.
+        _clock.Now += TimeSpan.FromHours(1);
+        (_anilist.Media[First].Repeat, _anilist.Media[First].UpdatedAt) = (1, _clock.Now);
+        (_mal.Media[Mal + First].Times, _mal.Media[Mal + First].UpdatedAt) = (1, _clock.Now);
+        _anilist.Interjections.Clear();
+        _mal.Interjections.Clear();
+        await Process(SyncQueue.MaxRetryDelay);
+
+        Assert.Equal(0, _queue.PendingCount);
+        Assert.Equal(("COMPLETED", 2), OnAnilist(First));
+        Assert.Equal(("completed", 2), OnMal(First));
+        Assert.Equal((1, 1), (_anilist.Media[First].Repeat, _mal.Media[Mal + First].Times));
+        Assert.False(_mal.Media[Mal + First].Rewatching);
+
+        // A rewatch after that counts.
+        Watch(11, 12);
+        await Process(TimeSpan.FromDays(1));
+        Assert.Equal((2, 2), (_anilist.Media[First].Repeat, _mal.Media[Mal + First].Times));
+    }
+
+    [Fact]
+    public async Task RewatchWhoseAnswerGotLost_IsNotCountedAgain_WhenTheFirstEpisodeIsPlayedOnceMore()
+    {
+        _store.Data[1].SyncRewatches = true;
+        _store.Data[1].MalEnabled = false;
+        Watch(11, 12);
+        await Process();
+        _clock.Now += TimeSpan.FromDays(3);
+
+        // The save goes through every time, its answer never comes.
+        _anilist.LostAnswers = AnilistClient.MaxAttempts;
+        Watch(11, 12);
+        await Process();
+        Assert.Equal((1, 1), (_anilist.Media[First].Repeat, _queue.PendingCount));
+
+        // Episode 1 is played once more before the next try: a new rewatch has begun, and the last one is not finished again.
+        Watch(11);
+        await Process(SyncQueue.RetryDelay);
+        Assert.Equal(("REPEATING", 1), OnAnilist(First));
+        Assert.Equal(1, _anilist.Media[First].Repeat);
+    }
+
+    [Fact]
+    public async Task RewatchSentJustBeforeAPowerCut_IsNotCountedAgain()
+    {
+        _store.Data[1].SyncRewatches = true;
+        _store.Data[1].MalEnabled = false;
+        Watch(11, 12);
+        await Process();
+        _clock.Now += TimeSpan.FromDays(3);
+        Watch(11, 12);
+        _queue.SaveState();
+        var before = File.ReadAllBytes(StateFile);
+        await Process();
+        Assert.Equal(1, _anilist.Media[First].Repeat);
+
+        // The power went before the file was written again.
+        File.WriteAllBytes(StateFile, before);
+        Start();
+        Assert.Equal(1, _queue.PendingCount);
+        await Process(SyncQueue.RetryDelay);
+        Assert.Equal(1, _anilist.Media[First].Repeat);
+        Assert.Equal(0, _queue.PendingCount);
     }
 }

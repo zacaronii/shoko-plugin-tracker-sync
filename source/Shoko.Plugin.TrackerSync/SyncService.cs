@@ -258,7 +258,17 @@ public sealed class SyncService
             return new(SyncOutcome.NotOnTracker);
         }
 
-        // A rewatch whose end was saved but whose answer got lost is not counted once more.
+        // A rewatch from before a completed entry's last change may be in it already: the user entered it
+        // by hand, or the save went through and its answer got lost. It is not counted once more.
+        if (media.Entry is { Status: ListStatus.Completed, UpdatedAt: { } updatedAt } && snapshot.Rewatched.Any(Known))
+        {
+            _logger.LogInformation("{Tracker} {MediaID} was changed for {User} after {Series} was rewatched; that rewatch is not counted.", _client.Name, target.MediaID, username, snapshot.SeriesName);
+            snapshot = snapshot with { Rewatched = snapshot.Rewatched.Where(e => !Known(e)).ToHashSet() };
+        }
+
+        bool Known(int episode) => snapshot.Episodes.GetValueOrDefault(episode) <= media.Entry!.UpdatedAt;
+
+        // The same from what the plugin remembers, for an entry without the time of its last change.
         var rewatchedAt = snapshot.Rewatched.Contains(target.SourceStart) ? snapshot.Episodes.GetValueOrDefault(target.SourceStart) : null;
         if (rewatchedAt is { } at && media.Entry is { Status: ListStatus.Completed } finished && memory?.CountedRewatch?.Invoke(target.MediaID, at) <= finished.Repeat)
         {

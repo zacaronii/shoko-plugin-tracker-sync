@@ -66,6 +66,7 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
               completedAt { year month day }
               score
               notes
+              updatedAt
             }
           }
         }
@@ -141,6 +142,7 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
             {
                 HasUserMarks = e["score"] is JsonValue score && score.TryGetValue<double>(out var points) && points > 0
                     || e["notes"] is JsonValue notes && notes.TryGetValue<string>(out var note) && !string.IsNullOrWhiteSpace(note),
+                UpdatedAt = e["updatedAt"] is JsonValue updated && updated.TryGetValue<long>(out var seconds) && seconds > 0 ? DateTimeOffset.UnixEpoch.AddSeconds(seconds) : null,
             }
             : null;
         var airing = media["status"]?.GetValue<string>() is "RELEASING" or "NOT_YET_RELEASED";

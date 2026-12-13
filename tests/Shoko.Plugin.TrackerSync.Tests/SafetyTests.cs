@@ -28,6 +28,7 @@ public class SafetyTests
         var log = new ListLogger();
         var (anilist, anilistFake) = Make.Client();
         var (mal, malFake) = MalMake.Client(clock);
+        anilistFake.Now = malFake.Now = () => clock.Now;
         anilistFake.Media[100] = new() { Episodes = 3 };
         malFake.Media[5100] = new() { Episodes = 3 };
         var mappings = new ProviderMappings(new()

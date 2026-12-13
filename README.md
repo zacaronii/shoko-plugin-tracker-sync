@@ -98,6 +98,11 @@ The same rules apply to both trackers.
   what it last saw of each episode in its state file; an episode it never
   saw (watched before 0.4.0 and never synced since) is not taken for a
   rewatch until it has seen it once.
+
+  A rewatch is not counted when the completed entry was changed on the
+  tracker after it, for example when you entered the rewatch on the site
+  yourself while the tracker refused the server. Any change on the site
+  counts for this, also a score.
 - **Per-user options** (Connect page, both trackers):
 
   | Option | Default | |

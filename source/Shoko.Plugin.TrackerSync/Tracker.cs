@@ -62,6 +62,12 @@ public sealed record TrackerEntry(ListStatus? Status, int Progress, int Repeat, 
     /// </summary>
     public bool HasUserMarks { get; init; }
 
+    /// <summary>
+    /// When the entry was last changed on the tracker, by anyone;
+    /// <c>null</c> when not told. Read with a single anime only.
+    /// </summary>
+    public DateTimeOffset? UpdatedAt { get; init; }
+
     /// <summary>The status and progress, for the log.</summary>
     public string Describe() => $"{(Status is { } s ? s.ToString().ToUpperInvariant() : "no status")} at {Progress}";
 }

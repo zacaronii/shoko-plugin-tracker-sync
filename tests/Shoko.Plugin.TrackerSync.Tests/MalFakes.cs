@@ -26,6 +26,8 @@ internal sealed class FakeMal : HttpMessageHandler
         /// <summary>What only the user sets.</summary>
         public int Score { get; set; }
         public string Comments { get; set; } = "";
+        /// <summary>MAL's updated_at, when <see cref="Now"/> is set; left out of the answer otherwise.</summary>
+        public DateTimeOffset? UpdatedAt { get; set; }
         /// <summary>MAL's anime status: finished_airing, currently_airing, not_yet_aired.</summary>
         public string AiringStatus { get; set; } = "finished_airing";
     }
@@ -50,6 +52,9 @@ internal sealed class FakeMal : HttpMessageHandler
     public string? ExpectedVerifier { get; set; }
 
     public Dictionary<int, Anime> Media { get; } = [];
+
+    /// <summary>The site's clock: a save marks the entry changed then.</summary>
+    public Func<DateTimeOffset>? Now { get; set; }
 
     public List<Request> Requests { get; } = [];
 
@@ -144,12 +149,13 @@ internal sealed class FakeMal : HttpMessageHandler
             if (form.TryGetValue("finish_date", out var finish))
                 anime.FinishDate = finish.Length is 0 ? null : finish;
             anime.Status ??= "watching";
+            anime.UpdatedAt = Now?.Invoke();
             return Json("{\"status\":\"" + anime.Status + "\"}");
         }
 
         var list = anime.Status is null
             ? ""
-            : ",\"my_list_status\":{\"status\":\"" + anime.Status + "\",\"score\":" + anime.Score + ",\"tags\":[],\"comments\":\"" + anime.Comments + "\",\"num_episodes_watched\":" + anime.Watched + ",\"is_rewatching\":" + (anime.Rewatching ? "true" : "false") + ",\"num_times_rewatched\":" + anime.Times + (anime.StartDate is null ? "" : ",\"start_date\":\"" + anime.StartDate + "\"") + (anime.FinishDate is null ? "" : ",\"finish_date\":\"" + anime.FinishDate + "\"") + "}";
+            : ",\"my_list_status\":{\"status\":\"" + anime.Status + "\",\"score\":" + anime.Score + ",\"tags\":[],\"comments\":\"" + anime.Comments + "\",\"num_episodes_watched\":" + anime.Watched + ",\"is_rewatching\":" + (anime.Rewatching ? "true" : "false") + ",\"num_times_rewatched\":" + anime.Times + (anime.StartDate is null ? "" : ",\"start_date\":\"" + anime.StartDate + "\"") + (anime.FinishDate is null ? "" : ",\"finish_date\":\"" + anime.FinishDate + "\"") + (anime.UpdatedAt is { } updated ? ",\"updated_at\":\"" + updated.ToString("yyyy-MM-dd'T'HH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture) + "\"" : "") + "}";
         return Json("{\"id\":" + id + ",\"num_episodes\":" + (anime.Episodes ?? 0) + ",\"status\":\"" + anime.AiringStatus + "\"" + list + "}");
     }
 
