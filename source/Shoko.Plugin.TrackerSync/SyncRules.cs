@@ -35,6 +35,26 @@ public sealed record SeriesSnapshot(
     public IReadOnlySet<int> Rewatched { get; init; } = TriggerIsRepeat ? new HashSet<int> { TriggerEpisodeNumber } : new HashSet<int>();
 
     /// <summary>
+    /// The episodes (of <see cref="Scope"/>) this sync is for, when more than
+    /// the trigger were gathered, and when each was watched.
+    /// </summary>
+    public IReadOnlyDictionary<int, DateTimeOffset?>? Gathered { get; init; }
+
+    /// <summary>The episodes this sync is for and when each was watched: the gathered ones, else the trigger alone.</summary>
+    public IReadOnlyDictionary<int, DateTimeOffset?> Episodes => Gathered ?? new Dictionary<int, DateTimeOffset?> { [TriggerEpisodeNumber] = WatchedAt };
+
+    /// <summary>
+    /// This snapshot for some of its <see cref="Episodes"/>; the last
+    /// watched of them is the trigger.
+    /// </summary>
+    public SeriesSnapshot For(IReadOnlyCollection<int> episodes)
+    {
+        var gathered = episodes.ToDictionary(e => e, e => Episodes[e]);
+        var trigger = episodes.OrderBy(e => gathered[e] ?? DateTimeOffset.MinValue).ThenBy(e => e).Last();
+        return this with { TriggerEpisodeNumber = trigger, TriggerIsRepeat = Rewatched.Contains(trigger), WatchedAt = gathered[trigger], Gathered = gathered };
+    }
+
+    /// <summary>
     /// The MyAnimeList IDs on the AniList entries Shoko links the series to
     /// (the cross-source IDs Shoko stores with its AniList data), best first;
     /// empty when there are none.
@@ -287,7 +307,7 @@ public static class SyncRules
             case ListStatus.Completed:
             {
                 // A rewatch starts with a real rewatch of the target's first episode.
-                if (!syncRewatches || !snapshot.TriggerIsRepeat || !triggerWatched || snapshot.TriggerEpisodeNumber != target.SourceStart || SkipsTo(0))
+                if (!syncRewatches || !snapshot.Rewatched.Contains(target.SourceStart) || !snapshot.Watched.ContainsKey(target.SourceStart) || SkipsTo(0))
                     return null;
                 var rewatch = Clamp(RewatchProgress(target, snapshot, 0));
                 // Finished again at once (a one-episode anime, or the whole run rewatched in one batch).

@@ -446,7 +446,7 @@ public sealed class HistorySync : IHostedService
         HistoryItem Skip(HistoryVerdict verdict, string reason)
             => new(series.Name, series.AnidbAnimeID, media.ID, verdict, Has: Describe(media), Reason: reason) { Source = candidate };
 
-        if (jobs.Any(j => j.UserID == user.LocalID && j.SeriesID == series.SeriesID && !j.Undo && (j.Trackers is null || j.Trackers.Contains(trackerID))))
+        if (jobs.Any(j => j.UserID == user.LocalID && j.SeriesID == series.SeriesID && !j.Undo && j.IsFor(trackerID)))
             return Skip(HistoryVerdict.AlreadySent, "a live sync for it is waiting in the queue");
         if (_state.ActiveUndo(user.LocalID, trackerID, media.ID, candidate.Snapshot.WatchedState, _time.GetUtcNow()) is not null)
             return Skip(HistoryVerdict.AlreadySent, "the plugin sent this and you undid it");

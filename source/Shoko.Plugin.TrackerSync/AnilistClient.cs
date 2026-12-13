@@ -327,7 +327,7 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
             {
                 if (attempt >= MaxAttempts)
-                    throw new TrackerException($"AniList could not be reached: {ex.Message}", isTransient: true);
+                    throw new TrackerException($"AniList could not be reached: {ex.Message}", isTransient: true) { TrackerDown = true };
                 await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                 continue;
             }
@@ -344,14 +344,14 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                     // The gate holds this and every other request back until then.
                     _gate.PauseFor(RetryAfterHeader.Read(response, _time, DefaultRetryAfter, MaxRetryAfter));
                     if (attempt >= MaxAttempts)
-                        throw new TrackerException("AniList kept answering 429 Too Many Requests.", isTransient: true);
+                        throw new TrackerException("AniList kept answering 429 Too Many Requests.", isTransient: true) { TrackerDown = true };
                     continue;
                 }
 
                 if ((int)status >= 500)
                 {
                     if (attempt >= MaxAttempts)
-                        throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: true);
+                        throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: true) { TrackerDown = true };
                     await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                     continue;
                 }

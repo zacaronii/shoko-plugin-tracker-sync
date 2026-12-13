@@ -80,7 +80,12 @@ internal sealed class FakeMal : HttpMessageHandler
         Requests.Add(record);
 
         if (request.RequestUri!.AbsoluteUri == MalClient.TokenUrl)
-            return TokenInterjections.TryDequeue(out var t) ? t() : Tokens(form);
+        {
+            var answer = TokenInterjections.TryDequeue(out var t) ? t() : Tokens(form);
+            // A request called off meanwhile loses its answer, as on a real connection.
+            cancellationToken.ThrowIfCancellationRequested();
+            return answer;
+        }
 
         if (Interjections.TryDequeue(out var interjection))
             return interjection();

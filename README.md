@@ -107,8 +107,9 @@ The same rules apply to both trackers.
   | Make new entries private | off | AniList: an entry the plugin adds is private. MyAnimeList has no private flag. |
   | Never sync these series | empty | AniDB IDs whose watches (and undos) are never sent. Add one from the Recent syncs list or by ID. |
 
-Marking a whole season watched sends one update per tracker. Events for a
-series are gathered for 15 seconds first (this is configurable).
+Marking a whole season watched sends one update per tracker, or one per
+entry when the tracker splits the series over several. Events for a series
+are gathered for 15 seconds first (this is configurable).
 
 Watched means what Shoko's Web UI shows as watched: the episode has a last
 played time. Shoko's unwatch clears that time but keeps the play count, so a
@@ -230,10 +231,10 @@ How it decides:
 ## What survives a restart
 
 The plugin keeps a small state file, `tracker-sync-state.json`, in its data
-folder: the jobs still waiting or waiting for a retry (so a restart does not
-drop a watch), what it last saw of each episode (for rewatches), the undos
-that stick, and the furthest progress and status it sent to each entry (so
-Sync my history never sends anything twice). It is written through a temporary file that replaces it.
+folder: the jobs still waiting, being sent or waiting for a retry (so a
+restart does not drop a watch), what it last saw of each episode (for rewatches), the undos
+that stick, the rewatches counted, and the furthest progress and status it
+sent to each entry (so Sync my history never sends anything twice). It is written through a temporary file that replaces it.
 
 ## Finding the entry
 
@@ -242,7 +243,8 @@ Both trackers use the
 It maps AniDB episode ranges to AniList and MyAnimeList entries, including
 split cours (for example AniDB 13- = the second entry's 1-) and offsets. The
 file is downloaded once a day into the plugin's cache folder. If a download
-fails, the plugin keeps using the copy it already has.
+fails (or stalls for a minute), the plugin keeps using the copy it already
+has; a damaged copy is downloaded again.
 
 - **AniList** first uses Shoko's own AniList links, when the AniList metadata
   plugin has linked the series. If the mapping file has episode ranges for
@@ -253,7 +255,7 @@ fails, the plugin keeps using the copy it already has.
   AniList entry (its cross-source IDs, as of the last AniList refresh). A
   series the mapping file covers syncs exactly as before.
 
-Only the entry that contains the watched episode is updated. When Shoko
+Only the entries that contain a watched episode of the sync are updated. When Shoko
 links only the first cour, an episode of the second is found through the
 mapping file. A series with no mapping is logged and skipped, and tried
 again every 6 hours for 30 days (only for the tracker that missed), so it
@@ -494,9 +496,13 @@ get 403.
 - **429.** The plugin waits for the time the Retry-After header gives (in
   seconds or as a date). When AniList says `X-RateLimit-Remaining: 0`, every
   request waits until its `X-RateLimit-Reset`.
-- **Server and network errors.** These are retried, then that tracker's sync
-  is queued again after 5 and then 10 minutes. The other tracker is not
-  asked again.
+- **Server and network errors**, and answers that are not the tracker's own
+  (a firewall's 403, a maintenance page). These are retried, then that
+  tracker's sync is queued again after 5, 10, 20 minutes and so on, up to 3
+  hours apart, for 7 days after the watch. The other tracker is not asked
+  again. Recent syncs lists the first failure and how it ended. An episode
+  watched meanwhile joins the ones waiting. An undo is tried again for 2
+  hours.
 - **Refused token.**
   - On AniList, the token is cleared and the Connect page shows "Reconnect
     needed". Connect again.

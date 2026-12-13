@@ -51,7 +51,28 @@ public sealed record SentChange(int MediaID, TrackerEntry? Prior, TrackerEntry A
 /// </summary>
 /// <param name="Outcome">What happened.</param>
 /// <param name="Change">The change sent or logged, for <see cref="SyncOutcome.Sent"/> and <see cref="SyncOutcome.DryRun"/>.</param>
-public sealed record SyncResult(SyncOutcome Outcome, SentChange? Change = null);
+public sealed record SyncResult(SyncOutcome Outcome, SentChange? Change = null)
+{
+    /// <summary>The episode it is listed under: the last watched of those it is about.</summary>
+    public int Episode { get; init; }
+
+    /// <summary>The episodes (of the snapshot's scope) that are done with this result: no other target of theirs is still to come.</summary>
+    public IReadOnlyCollection<int> Finished { get; init; } = [];
+}
+
+/// <summary>
+/// What a sync asks and tells the one that remembers what was sent before.
+/// </summary>
+/// <param name="Undone">Says, for a tracker anime ID, the progress of a change to it the plugin undid while Shoko's watched state has not changed since; such an entry is left alone.</param>
+/// <param name="CountedRewatch">Says, for a tracker anime ID and when the rewatch of its first episode was watched, the rewatch count already sent for that rewatch.</param>
+/// <param name="CountRewatch">Told the same, with the count about to be sent.</param>
+/// <param name="Done">Told each result as soon as there is one, so it is not lost when a later target fails.</param>
+public sealed record SyncMemory(
+    Func<int, int?>? Undone = null,
+    Func<int, DateTimeOffset, int?>? CountedRewatch = null,
+    Action<int, DateTimeOffset, int>? CountRewatch = null,
+    Action<SyncResult>? Done = null
+);
 
 /// <summary>
 /// Syncs one user's watch state of one series to one tracker.
@@ -114,96 +135,160 @@ public sealed class SyncService
 
     /// <summary>
     /// Works out and sends (or, in a dry run, logs) the tracker update for
-    /// the target the triggering episode falls in, and says what changed.
+    /// every target one of the snapshot's episodes falls in, and says what
+    /// changed. A target the tracker refuses for good does not stop the
+    /// others; its error is thrown at the end.
     /// </summary>
     /// <param name="account">The user's account on this tracker; <c>null</c> when they have none active.</param>
     /// <param name="username">The Shoko username, for the log.</param>
     /// <param name="snapshot">What the user has watched of the series.</param>
     /// <param name="cancellationToken">Stops the sync.</param>
     /// <exception cref="TrackerException">A tracker request failed.</exception>
-    /// <param name="undone">Says, for a tracker anime ID, the progress of a change to it the plugin undid while Shoko's watched state has not changed since; such an entry is left alone.</param>
-    public async Task<IReadOnlyList<SyncResult>> SyncDetailedAsync(TrackerAccount? account, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken, Func<int, int?>? undone = null)
+    /// <param name="memory">What was sent before; <c>null</c> for nothing.</param>
+    public async Task<IReadOnlyList<SyncResult>> SyncDetailedAsync(TrackerAccount? account, string username, SeriesSnapshot snapshot, CancellationToken cancellationToken, SyncMemory? memory = null)
     {
+        var results = new List<SyncResult>();
+        void Add(SyncResult result)
+        {
+            results.Add(result);
+            memory?.Done?.Invoke(result);
+        }
+
+        IReadOnlyList<SyncResult> All(SyncOutcome outcome)
+        {
+            Add(new(outcome) { Episode = snapshot.TriggerEpisodeNumber, Finished = [.. snapshot.Episodes.Keys] });
+            return results;
+        }
+
         if (account is null || string.IsNullOrWhiteSpace(account.Token))
-            return [new(SyncOutcome.Inactive)];
+            return All(SyncOutcome.Inactive);
 
         if (account.Excluded.Contains(snapshot.AnidbAnimeID))
         {
             _logger.LogInformation("Skipped {Tracker} for {User}: {Series} (AniDB {AnidbID}) is on their never-sync list.", _client.Name, username, snapshot.SeriesName, snapshot.AnidbAnimeID);
-            return [new(SyncOutcome.Excluded)];
+            return All(SyncOutcome.Excluded);
         }
 
         // Going live never sends the past: a watch (or a queued or retried one)
         // from before live sync was turned on stays a dry-run matter.
-        if (!account.DryRun && account.LiveSince is { } liveSince && snapshot.WatchedAt is { } watchedAt && watchedAt < liveSince)
+        if (!account.DryRun && account.LiveSince is { } liveSince)
         {
-            _logger.LogInformation("Skipped {Tracker} for {User}: {Series} (AniDB {AnidbID}) episode {Episode} is from before live sync was turned on (watched {WatchedAt:u}, live since {LiveSince:u}).", _client.Name, username, snapshot.SeriesName, snapshot.AnidbAnimeID, snapshot.TriggerEpisodeNumber, watchedAt, liveSince);
-            return [new(SyncOutcome.BeforeLive)];
+            var live = snapshot.Episodes.Where(e => !(e.Value < liveSince)).Select(e => e.Key).ToList();
+            if (live.Count < snapshot.Episodes.Count)
+            {
+                var before = snapshot.For([.. snapshot.Episodes.Keys.Except(live)]);
+                _logger.LogInformation("Skipped {Tracker} for {User}: {Series} (AniDB {AnidbID}) episode {Episode} is from before live sync was turned on (watched {WatchedAt:u}, live since {LiveSince:u}).", _client.Name, username, snapshot.SeriesName, snapshot.AnidbAnimeID, string.Join(", ", before.Episodes.Keys.Order()), before.WatchedAt, liveSince);
+                if (live.Count is 0)
+                    return All(SyncOutcome.BeforeLive);
+                snapshot = snapshot.For(live);
+            }
         }
 
         var config = _config();
         var mapped = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, snapshot.Scope, cancellationToken).ConfigureAwait(false);
         var other = await _mappings.GetAsync(snapshot.AnidbAnimeID, _client.ID, snapshot.Scope is EpisodeScope.Special ? EpisodeScope.Regular : EpisodeScope.Special, cancellationToken).ConfigureAwait(false);
-        // Shoko's links come from the AniList metadata plugin: AniList entries, and for MAL the
-        // MAL IDs stored on them (a fallback only, when the mapping file has nothing for the episode).
-        var linked = SyncRules.ShokoLinksFor(_client.ID, snapshot.Scope, snapshot.LinkedMediaIDs, snapshot.LinkedMalIDs, mapped, [snapshot.TriggerEpisodeNumber]);
-        if (_client.ID == TrackerIDs.MyAnimeList && linked.Count > 0 && config.UseShokoLinks)
-            _logger.LogInformation("No mapping-file entry on {Tracker} for {Series} (AniDB {AnidbID}) episode {Episode}; using the MAL ID from Shoko's AniList data ({MalIDs}).", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, EpisodeLabel(snapshot), string.Join(", ", linked));
-        var targets = SyncRules.ResolveTargets(linked, mapped, config.UseShokoLinks, snapshot.TriggerEpisodeNumber)
-            .Where(t => t.Contains(snapshot.TriggerEpisodeNumber))
-            .ToList();
-        if (targets.Count is 0)
+        var episodesByTarget = new Dictionary<MappingTarget, List<int>>();
+        var missed = new List<int>();
+        var fromShoko = new List<int>();
+        foreach (var episode in snapshot.Episodes.Keys.Order())
         {
-            _logger.LogInformation("No {Tracker} entry found for {Series} (AniDB {AnidbID}) episode {Episode}; nothing sent for {User}.", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, EpisodeLabel(snapshot), username);
-            return [new(SyncOutcome.NoTarget)];
+            // Shoko's links come from the AniList metadata plugin: AniList entries, and for MAL the
+            // MAL IDs stored on them (a fallback only, when the mapping file has nothing for the episode).
+            var linked = SyncRules.ShokoLinksFor(_client.ID, snapshot.Scope, snapshot.LinkedMediaIDs, snapshot.LinkedMalIDs, mapped, [episode]);
+            if (_client.ID == TrackerIDs.MyAnimeList && linked.Count > 0 && config.UseShokoLinks)
+                fromShoko.Add(episode);
+            var found = SyncRules.ResolveTargets(linked, mapped, config.UseShokoLinks, episode).Where(t => t.Contains(episode)).ToList();
+            if (found.Count is 0)
+                missed.Add(episode);
+            foreach (var target in found)
+            {
+                if (!episodesByTarget.TryGetValue(target, out var episodes))
+                    episodesByTarget[target] = episodes = [];
+                episodes.Add(episode);
+            }
+        }
+
+        if (fromShoko.Count > 0)
+            _logger.LogInformation("No mapping-file entry on {Tracker} for {Series} (AniDB {AnidbID}) episode {Episode}; using the MAL ID from Shoko's AniList data ({MalIDs}).", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, EpisodeLabel(snapshot.Scope, fromShoko), string.Join(", ", snapshot.LinkedMalIDs));
+        if (missed.Count > 0)
+        {
+            _logger.LogInformation("No {Tracker} entry found for {Series} (AniDB {AnidbID}) episode {Episode}; nothing sent for {User}.", _client.Name, snapshot.SeriesName, snapshot.AnidbAnimeID, EpisodeLabel(snapshot.Scope, missed), username);
+            Add(new(SyncOutcome.NoTarget) { Episode = snapshot.For(missed).TriggerEpisodeNumber, Finished = missed });
+        }
+
+        // In the order of the episodes, so an entry's first run is counted before the next one.
+        var targets = episodesByTarget.OrderBy(t => t.Key.SourceStart).ToList();
+        TrackerException? refused = null;
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var (target, episodes) = targets[i];
+            var part = snapshot.For(episodes);
+            SyncResult result;
+            try
+            {
+                result = await SyncTargetAsync(account, username, part with { Related = part.RelatedTo(target, mapped.Concat(other)) }, target, cancellationToken, memory).ConfigureAwait(false);
+            }
+            catch (TrackerException ex) when (targets.Count > 1 && !ex.IsTransient && ex is not TrackerAuthException)
+            {
+                _logger.LogWarning("{Tracker} {MediaID} could not be updated for {User} ({Series}): {Message}", _client.Name, target.MediaID, username, snapshot.SeriesName, ex.Message);
+                refused ??= ex;
+                continue;
+            }
+
+            Add(result with { Episode = part.TriggerEpisodeNumber, Finished = [.. episodes.Where(e => !targets.Skip(i + 1).Any(t => t.Value.Contains(e)))] });
+        }
+
+        return refused is null ? results : throw refused;
+    }
+
+    private async Task<SyncResult> SyncTargetAsync(TrackerAccount account, string username, SeriesSnapshot snapshot, MappingTarget target, CancellationToken cancellationToken, SyncMemory? memory)
+    {
+        // An undone change is not sent again until Shoko's watched state changes.
+        if (memory?.Undone?.Invoke(target.MediaID) is { } undoneProgress)
+        {
+            _logger.LogInformation("Skipped {Tracker} {MediaID} for {User}: the plugin undid its change (progress {Progress}) for {Series}, and nothing has been watched or unwatched there since.", _client.Name, target.MediaID, username, undoneProgress, snapshot.SeriesName);
+            return new(SyncOutcome.UpToDate);
         }
 
         var token = account.Token;
-        var results = new List<SyncResult>();
-        foreach (var target in targets)
+        var media = await _client.GetMediaAsync(token, target.MediaID, cancellationToken).ConfigureAwait(false);
+        if (media is null)
         {
-            // An undone change is not sent again until Shoko's watched state changes.
-            if (undone?.Invoke(target.MediaID) is { } undoneProgress)
-            {
-                _logger.LogInformation("Skipped {Tracker} {MediaID} for {User}: the plugin undid its change (progress {Progress}) for {Series}, and nothing has been watched or unwatched there since.", _client.Name, target.MediaID, username, undoneProgress, snapshot.SeriesName);
-                results.Add(new(SyncOutcome.UpToDate));
-                continue;
-            }
-
-            var media = await _client.GetMediaAsync(token, target.MediaID, cancellationToken).ConfigureAwait(false);
-            if (media is null)
-            {
-                _logger.LogWarning("{Tracker} has no anime {MediaID}, mapped from {Series} (AniDB {AnidbID}).", _client.Name, target.MediaID, snapshot.SeriesName, snapshot.AnidbAnimeID);
-                results.Add(new(SyncOutcome.NotOnTracker));
-                continue;
-            }
-
-            var planned = Planner(media, target, snapshot with { Related = snapshot.RelatedTo(target, mapped.Concat(other)) }, account.Options);
-            // Whatever the rules planned, nothing is lowered or overwritten.
-            var update = planned is null ? null : EntryGuard.Apply(media, planned);
-            if (planned is not null && update != planned)
-                _logger.LogDebug("{Tracker} {MediaID} for {User}: planned ({Planned}), sending ({Update}) after the never-lower check.", _client.Name, target.MediaID, username, planned, update?.ToString() ?? "nothing");
-            if (update is null)
-            {
-                _logger.LogDebug("{Tracker} {MediaID} is up to date for {User} ({Series}).", _client.Name, target.MediaID, username, snapshot.SeriesName);
-                results.Add(new(SyncOutcome.UpToDate));
-                continue;
-            }
-
-            var change = Change(media, target, snapshot, update, account.DryRun);
-            if (account.DryRun)
-            {
-                _logger.LogInformation("Dry run for {User}: would send {Tracker} update ({Update}) for {Series} (AniDB {AnidbID}); it has {Current}.", username, _client.Name, update, snapshot.SeriesName, snapshot.AnidbAnimeID, Describe(media));
-                results.Add(new(SyncOutcome.DryRun, change));
-                continue;
-            }
-
-            await _client.SaveEntryAsync(token, update, cancellationToken).ConfigureAwait(false);
-            _logger.LogInformation("Sent {Tracker} update for {User}: ({Update}) for {Series} (AniDB {AnidbID}); it had {Current}.", _client.Name, username, update, snapshot.SeriesName, snapshot.AnidbAnimeID, Describe(media));
-            results.Add(new(SyncOutcome.Sent, change));
+            _logger.LogWarning("{Tracker} has no anime {MediaID}, mapped from {Series} (AniDB {AnidbID}).", _client.Name, target.MediaID, snapshot.SeriesName, snapshot.AnidbAnimeID);
+            return new(SyncOutcome.NotOnTracker);
         }
 
-        return results;
+        // A rewatch whose end was saved but whose answer got lost is not counted once more.
+        var rewatchedAt = snapshot.Rewatched.Contains(target.SourceStart) ? snapshot.Episodes.GetValueOrDefault(target.SourceStart) : null;
+        if (rewatchedAt is { } at && media.Entry is { Status: ListStatus.Completed } finished && memory?.CountedRewatch?.Invoke(target.MediaID, at) <= finished.Repeat)
+        {
+            _logger.LogDebug("{Tracker} {MediaID} already counts this rewatch for {User} ({Series}).", _client.Name, target.MediaID, username, snapshot.SeriesName);
+            return new(SyncOutcome.UpToDate);
+        }
+
+        var planned = Planner(media, target, snapshot, account.Options);
+        // Whatever the rules planned, nothing is lowered or overwritten.
+        var update = planned is null ? null : EntryGuard.Apply(media, planned);
+        if (planned is not null && update != planned)
+            _logger.LogDebug("{Tracker} {MediaID} for {User}: planned ({Planned}), sending ({Update}) after the never-lower check.", _client.Name, target.MediaID, username, planned, update?.ToString() ?? "nothing");
+        if (update is null)
+        {
+            _logger.LogDebug("{Tracker} {MediaID} is up to date for {User} ({Series}).", _client.Name, target.MediaID, username, snapshot.SeriesName);
+            return new(SyncOutcome.UpToDate);
+        }
+
+        var change = Change(media, target, snapshot, update, account.DryRun);
+        if (account.DryRun)
+        {
+            _logger.LogInformation("Dry run for {User}: would send {Tracker} update ({Update}) for {Series} (AniDB {AnidbID}); it has {Current}.", username, _client.Name, update, snapshot.SeriesName, snapshot.AnidbAnimeID, Describe(media));
+            return new(SyncOutcome.DryRun, change);
+        }
+
+        if (update.Repeat is { } repeat && rewatchedAt is { } counted)
+            memory?.CountRewatch?.Invoke(target.MediaID, counted, repeat);
+        await _client.SaveEntryAsync(token, update, cancellationToken).ConfigureAwait(false);
+        _logger.LogInformation("Sent {Tracker} update for {User}: ({Update}) for {Series} (AniDB {AnidbID}); it had {Current}.", _client.Name, username, update, snapshot.SeriesName, snapshot.AnidbAnimeID, Describe(media));
+        return new(SyncOutcome.Sent, change);
     }
 
     /// <summary>
@@ -291,10 +376,13 @@ public sealed class SyncService
         var before = prior?.Progress ?? 0;
         var after = update.Progress ?? before;
         var episodes = new HashSet<int> { snapshot.TriggerEpisodeNumber };
-        foreach (var number in snapshot.Watched.Keys)
+        foreach (var run in snapshot.Related.Select(r => r.Target).Where(t => t.Scope == snapshot.Scope).Prepend(target))
         {
-            if (target.ProgressAt(number) is { } onTracker && onTracker > before && onTracker <= after)
-                episodes.Add(number);
+            foreach (var number in snapshot.Watched.Keys)
+            {
+                if (run.ProgressAt(number) is { } onTracker && onTracker > before && onTracker <= after)
+                    episodes.Add(number);
+            }
         }
 
         var left = new TrackerEntry(
@@ -306,8 +394,9 @@ public sealed class SyncService
         return new SentChange(media.ID, prior, left, episodes, dryRun);
     }
 
-    internal static string EpisodeLabel(SeriesSnapshot snapshot)
-        => snapshot.Scope is EpisodeScope.Special ? $"S{snapshot.TriggerEpisodeNumber}" : snapshot.TriggerEpisodeNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>Episodes as shown: S1 for a special.</summary>
+    internal static string EpisodeLabel(EpisodeScope scope, params IEnumerable<int> episodes)
+        => string.Join(", ", episodes.Select(e => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{(scope is EpisodeScope.Special ? "S" : "")}{e}")));
 
     private static string Describe(TrackerMedia media)
         => media.Entry is { } entry

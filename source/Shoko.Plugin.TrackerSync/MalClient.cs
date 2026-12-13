@@ -253,7 +253,7 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
             {
                 if (attempt >= AnilistClient.MaxAttempts)
-                    throw new TrackerException($"MyAnimeList could not be reached: {ex.Message}", isTransient: true);
+                    throw new TrackerException($"MyAnimeList could not be reached: {ex.Message}", isTransient: true) { TrackerDown = true };
                 await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                 continue;
             }
@@ -266,14 +266,14 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                     // Retry-After as seconds or as an HTTP date.
                     _gate.PauseFor(RetryAfterHeader.Read(response, _time, AnilistClient.DefaultRetryAfter, AnilistClient.MaxRetryAfter));
                     if (attempt >= AnilistClient.MaxAttempts)
-                        throw new TrackerException("MyAnimeList kept answering 429 Too Many Requests.", isTransient: true);
+                        throw new TrackerException("MyAnimeList kept answering 429 Too Many Requests.", isTransient: true) { TrackerDown = true };
                     continue;
                 }
 
                 if ((int)status >= 500)
                 {
                     if (attempt >= AnilistClient.MaxAttempts)
-                        throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: true);
+                        throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: true) { TrackerDown = true };
                     await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                     continue;
                 }

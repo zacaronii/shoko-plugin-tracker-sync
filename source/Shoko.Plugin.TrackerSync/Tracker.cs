@@ -201,6 +201,9 @@ public class TrackerException(string message, bool isTransient) : Exception(mess
 {
     /// <summary>Whether trying again later may work.</summary>
     public bool IsTransient { get; } = isTransient;
+
+    /// <summary>Whether the tracker as a whole did not answer (unreachable, server errors, rate limit), so that asking it something else now is no use either.</summary>
+    public bool TrackerDown { get; init; }
 }
 
 /// <summary>
