@@ -116,21 +116,26 @@ public static class Pkce
 /// <summary>
 /// Posts to a tracker's OAuth token endpoint and reads the tokens. The body
 /// and the answer are never logged or put in an exception message; only the
-/// OAuth <c>error</c> code is.
+/// OAuth <c>error</c> code is. A refresh counts as refused only when the
+/// tracker says the refresh token itself is no good; any other answer (a
+/// firewall's page, a refused client) leaves the tokens as they are.
 /// </summary>
 internal static class OAuthTokenEndpoint
 {
     public static async Task<TokenSet> PostAsync(HttpClient http, RequestGate gate, string url, Func<HttpContent> content, string trackerName, bool isRefresh, TimeProvider time, CancellationToken cancellationToken)
     {
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // A refresh under way is finished even when Shoko stops: once the tracker has handed out
+        // new tokens the old ones are gone, so dropping the answer would disconnect the user.
+        var sending = isRefresh ? CancellationToken.None : cancellationToken;
         HttpResponseMessage response;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content() };
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            response = await http.SendAsync(request, sending).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (!sending.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
         {
             throw new TrackerException($"{trackerName} could not be reached for a token: {ex.GetType().Name}.", isTransient: true);
         }
@@ -141,28 +146,35 @@ internal static class OAuthTokenEndpoint
             if (response.StatusCode is HttpStatusCode.TooManyRequests || status >= 500)
                 throw new TrackerException($"{trackerName}'s token endpoint answered HTTP {status}.", isTransient: true);
 
-            string text;
-            JsonNode? json;
+            JsonObject? json;
             try
             {
-                text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                json = JsonNode.Parse(text);
+                var text = await response.Content.ReadAsStringAsync(sending).ConfigureAwait(false);
+                json = JsonNode.Parse(text) as JsonObject;
             }
             catch (JsonException)
             {
                 json = null;
             }
 
-            if (!response.IsSuccessStatusCode || json?["access_token"]?.GetValue<string>() is not { Length: > 0 } accessToken)
+            if (!response.IsSuccessStatusCode || Str(json?["access_token"]) is not { Length: > 0 } accessToken)
             {
                 var error = SafeErrorCode(json);
-                var what = isRefresh ? "the refresh token" : "the authorization code";
+                if (isRefresh)
+                {
+                    if (status is 400 or 401 && IsGrantGone(status, error, json))
+                        throw new TrackerAuthException($"{trackerName} refused the refresh token (HTTP {status}, {error}).");
+                    if (error is "invalid_client" or "unauthorized_client")
+                        throw new TrackerClientException($"{trackerName} refused the plugin's API client (HTTP {status}, {error}).");
+                    throw new TrackerException($"{trackerName}'s token endpoint answered HTTP {status}{(error is null ? "" : $" ({error})")} without a token.", isTransient: true);
+                }
+
                 if (status is 400 or 401)
-                    throw new TrackerAuthException($"{trackerName} refused {what} (HTTP {status}{(error is null ? "" : $", {error}")}).");
+                    throw new TrackerAuthException($"{trackerName} refused the authorization code (HTTP {status}{(error is null ? "" : $", {error}")}).");
                 throw new TrackerException($"{trackerName}'s token endpoint answered HTTP {status}{(error is null ? "" : $" ({error})")} without a token.", isTransient: false);
             }
 
-            var refresh = json["refresh_token"]?.GetValue<string>();
+            var refresh = Str(json!["refresh_token"]);
             DateTimeOffset? expiresAt = json["expires_in"] is JsonValue e && e.TryGetValue<long>(out var seconds) && seconds > 0
                 ? time.GetUtcNow() + TimeSpan.FromSeconds(seconds)
                 : null;
@@ -170,17 +182,15 @@ internal static class OAuthTokenEndpoint
         }
     }
 
+    // "invalid_grant" is OAuth's word for a token that expired or was revoked. Servers built on
+    // league/oauth2-server say "invalid_request" with HTTP 401 and "The refresh token is invalid." instead.
+    private static bool IsGrantGone(int status, string? error, JsonObject? json)
+        => error is "invalid_grant"
+            || status is 401 && error is "invalid_request" && Str(json?["message"] ?? json?["error_description"]) is { } message && message.Contains("refresh token", StringComparison.OrdinalIgnoreCase);
+
+    private static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
     // Only a short, plain OAuth error code ("invalid_grant") is kept; anything else could echo a secret.
-    private static string? SafeErrorCode(JsonNode? json)
-    {
-        try
-        {
-            var error = json?["error"]?.GetValue<string>();
-            return error is { Length: > 0 and <= 40 } && error.AsSpan().IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyz_") < 0 ? error : null;
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-    }
+    private static string? SafeErrorCode(JsonObject? json)
+        => Str(json?["error"]) is { Length: > 0 and <= 40 } error && error.AsSpan().IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyz_") < 0 ? error : null;
 }

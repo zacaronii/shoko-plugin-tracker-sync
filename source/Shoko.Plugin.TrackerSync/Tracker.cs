@@ -204,6 +204,27 @@ public class TrackerException(string message, bool isTransient) : Exception(mess
 public class TrackerAuthException(string message) : TrackerException(message, isTransient: false);
 
 /// <summary>
+/// The tracker refused the plugin's own API client (its ID or secret), or
+/// none is set. An admin has to fix that; the user's tokens are still good,
+/// so trying again later may work.
+/// </summary>
+/// <param name="message">What failed.</param>
+public sealed class TrackerClientException(string message) : TrackerException(message, isTransient: true);
+
+/// <summary>
+/// Tells answers that may pass from those that will not change.
+/// </summary>
+internal static class HttpFailure
+{
+    /// <summary>
+    /// Whether an HTTP status may pass: a server error, a timeout, a rate
+    /// limit, or a 403, which both trackers (and the firewalls in front of
+    /// them) also answer with while they are down or blocking for a while.
+    /// </summary>
+    public static bool MayPass(int status) => status is 403 or 408 or 425 or 429 or >= 500;
+}
+
+/// <summary>
 /// One user's account on one tracker, as a sync needs it.
 /// </summary>
 /// <param name="Token">The access token. Never logged.</param>

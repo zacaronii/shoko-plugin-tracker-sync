@@ -76,10 +76,10 @@ public static class LiveSinceRecorder
 
 /// <summary>
 /// Hands out a user's MyAnimeList account, refreshing the access token
-/// before it expires. A refresh MAL refuses disconnects the user (the
+/// before it expires. A refresh token MAL refuses disconnects the user (the
 /// tokens are cleared and the reason is saved), which is logged once and
-/// never retried; a refresh that fails for a passing reason is retried by
-/// the queue later.
+/// never retried; a refresh that fails for any other reason keeps the tokens
+/// and is retried by the queue later.
 /// </summary>
 public sealed class MalAccountSource
 {
@@ -161,9 +161,9 @@ public sealed class MalAccountSource
 
     /// <summary>
     /// Refreshes a connected user's tokens now, whatever their expiry, so
-    /// the refresh token never goes stale between syncs. A refusal
-    /// disconnects the user ("reconnect needed"); a passing failure keeps
-    /// the tokens.
+    /// the refresh token never goes stale between syncs. A refused refresh
+    /// token disconnects the user ("reconnect needed"); any other failure
+    /// keeps the tokens.
     /// </summary>
     /// <returns>Whether new tokens were saved.</returns>
     /// <exception cref="TrackerException">The refresh failed for a passing reason.</exception>
@@ -196,16 +196,20 @@ public sealed class MalAccountSource
                 return current;
 
             var client = _config().CredentialsFor(TrackerIDs.MyAnimeList);
-            if (!client.IsSet)
-            {
-                Disconnect(user, "The MyAnimeList token needs refreshing, but the plugin has no MyAnimeList client ID. Set it, then connect again.");
-                return null;
-            }
-
             TokenSet tokens;
             try
             {
+                if (!client.IsSet)
+                    throw new TrackerClientException("The plugin has no MyAnimeList client ID.");
                 tokens = await _oauth.RefreshAsync(client, refreshToken, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TrackerClientException ex)
+            {
+                // The admin's to fix, not the user's: the tokens are kept, and the page says what is wrong.
+                var status = $"The MyAnimeList token could not be refreshed: {ex.Message} A Shoko admin needs to check the MyAnimeList client ID and secret. You stay connected.";
+                if (current.MalStatus != status)
+                    _store.Update(user, c => c.MalStatus = status);
+                throw;
             }
             catch (TrackerException ex) when (!ex.IsTransient)
             {

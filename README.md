@@ -496,11 +496,13 @@ get 403.
   - On AniList, the token is cleared and the Connect page shows "Reconnect
     needed". Connect again.
   - On MyAnimeList, the plugin refreshes the token once and tries again.
-- **Failed MyAnimeList refresh.** If MyAnimeList refuses the refresh token,
-  the plugin clears the tokens and sets **MyAnimeList status** to say why.
-  It logs this once and stops asking MyAnimeList until the user connects
-  again. A refresh that fails for a passing reason, such as a server or
-  network error, keeps the tokens and is retried with the sync.
+- **Failed MyAnimeList refresh.** Only when MyAnimeList says the refresh
+  token itself is expired or revoked does the plugin clear the tokens and set
+  **MyAnimeList status** to say why. It logs this once and stops asking
+  MyAnimeList until the user connects again. A refresh that fails any other
+  way keeps the tokens and is retried with the sync: a server or network
+  error, a firewall's or maintenance page, or a refused API client (a mistyped
+  secret), which the status on the Connect page then tells an admin to fix.
 - Nothing is ever thrown back into Shoko.
 
 ## Building

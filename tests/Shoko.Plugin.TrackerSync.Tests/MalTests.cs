@@ -228,6 +228,29 @@ public class MalClientTests
         Assert.True(ex.IsTransient);
     }
 
+    [Theory]
+    [InlineData(403, "<html>Forbidden</html>")]
+    [InlineData(200, "<html>Maintenance</html>")]
+    [InlineData(200, "")]
+    public async Task AnswerThatIsNotMals_IsTransient_NeverAMissingAnime(int status, string body)
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12 };
+        fake.Interjections.Enqueue(() => FakeMal.Json(body, (HttpStatusCode)status));
+        var ex = await Assert.ThrowsAsync<TrackerException>(() => Sync(client, Account(), [1], 1));
+        Assert.True(ex.IsTransient);
+    }
+
+    [Fact]
+    public async Task EntryWithAnUnknownStatus_KeepsItsProgress()
+    {
+        var (client, fake) = MalMake.Client();
+        fake.Media[5100] = new() { Episodes = 12, Status = "something_new", Watched = 8 };
+        await Sync(client, Account(), [1, 2], 2);
+        Assert.Equal(("something_new", 8), (fake.Media[5100].Status, fake.Media[5100].Watched));
+        Assert.Null((await client.GetListAsync(FakeMal.Token, TestContext.Current.CancellationToken))[5100].Entry!.Status);
+    }
+
     [Fact]
     public async Task TooManyRequests_RetryAfterAsAnHttpDate_IsHonoured()
     {
@@ -340,6 +363,78 @@ public class MalRefreshTests
         Assert.True(ex.IsTransient);
         Assert.Equal(FakeMal.RefreshToken, store.Get(1).MalRefreshToken);
         Assert.Null(store.Get(1).MalStatus);
+    }
+
+    public static TheoryData<int, string> UnclearAnswers() => new()
+    {
+        { 403, "<html>Attention Required!</html>" },
+        { 404, "" },
+        { 200, "<html>Down for maintenance</html>" },
+        { 200, "[]" },
+        { 400, "<html>Bad Request</html>" },
+        { 401, """{"error":"invalid_client","message":"Client authentication failed"}""" },
+        { 400, """{"error":"invalid_request","message":"The request is missing a required parameter"}""" },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnclearAnswers))]
+    public async Task AnswerThatDoesNotRefuseTheGrant_KeepsTheTokens(int status, string body)
+    {
+        var (source, fake, store, _, _) = Setup(TimeSpan.FromHours(1));
+        fake.TokenInterjections.Enqueue(() => FakeMal.Json(body, (HttpStatusCode)status));
+
+        var ex = await Assert.ThrowsAnyAsync<TrackerException>(() => source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.True(ex.IsTransient);
+        Assert.Equal((FakeMal.Token, FakeMal.RefreshToken), (store.Get(1).MalAccessToken, store.Get(1).MalRefreshToken));
+
+        // The next try works, and clears whatever the page said.
+        Assert.Equal(FakeMal.NewToken, (await source.GetAccountAsync(User, TestContext.Current.CancellationToken))!.Token);
+        Assert.Null(store.Get(1).MalStatus);
+    }
+
+    [Fact]
+    public async Task RefusedClient_IsTheAdminsToFix_AndThePageSaysSo()
+    {
+        var (source, fake, store, _, _) = Setup(TimeSpan.FromHours(1));
+        fake.TokenInterjections.Enqueue(() => FakeMal.Json("""{"error":"invalid_client"}""", HttpStatusCode.Unauthorized));
+        await Assert.ThrowsAnyAsync<TrackerException>(() => source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.Contains("client ID and secret", store.Get(1).MalStatus);
+        Assert.True(source.IsActive(User));
+    }
+
+    [Fact]
+    public async Task NoClientID_KeepsTheTokens()
+    {
+        var (_, _, store, clock, log) = Setup(TimeSpan.FromHours(1));
+        var (client, fake) = MalMake.Client(clock);
+        var source = new MalAccountSource(client, store, () => new TrackerSyncConfiguration(), clock, log);
+        await Assert.ThrowsAnyAsync<TrackerException>(() => source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.Equal(FakeMal.RefreshToken, store.Get(1).MalRefreshToken);
+        Assert.Empty(fake.TokenRequests);
+    }
+
+    [Fact]
+    public async Task RevokedToken_InLeaguesWords_Disconnects()
+    {
+        var (source, fake, store, _, _) = Setup(TimeSpan.FromHours(1));
+        fake.TokenInterjections.Enqueue(() => FakeMal.Json("""{"error":"invalid_request","message":"The refresh token is invalid.","hint":"Token has been revoked"}""", HttpStatusCode.Unauthorized));
+        Assert.Null(await source.GetAccountAsync(User, TestContext.Current.CancellationToken));
+        Assert.Null(store.Get(1).MalRefreshToken);
+        Assert.StartsWith("Reconnect needed", store.Get(1).MalStatus);
+    }
+
+    [Fact]
+    public async Task ShokoStoppingDuringARefresh_StillSavesTheNewTokens()
+    {
+        var (source, fake, store, _, _) = Setup(TimeSpan.FromHours(1));
+        using var stopping = new CancellationTokenSource();
+        fake.TokenInterjections.Enqueue(() =>
+        {
+            stopping.Cancel();
+            return FakeMal.Json("{\"expires_in\":2678400,\"access_token\":\"" + FakeMal.NewToken + "\",\"refresh_token\":\"" + FakeMal.NewRefreshToken + "\"}");
+        });
+        await source.GetAccountAsync(User, stopping.Token);
+        Assert.Equal((FakeMal.NewToken, FakeMal.NewRefreshToken), (store.Get(1).MalAccessToken, store.Get(1).MalRefreshToken));
     }
 
     [Fact]

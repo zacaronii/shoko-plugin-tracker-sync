@@ -80,8 +80,10 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
 
         var episodes = Int(anime["num_episodes"]);
         TrackerEntry? entry = null;
-        if (anime["my_list_status"] is JsonObject list && ParseStatus(Str(list["status"])) is { } status)
+        if (anime["my_list_status"] is JsonObject list)
         {
+            // An entry with a status the plugin does not know is still an entry, with progress to keep.
+            var status = ParseStatus(Str(list["status"]));
             if (status is ListStatus.Completed && Bool(list["is_rewatching"]))
                 status = ListStatus.Repeating;
             entry = new TrackerEntry(
@@ -114,8 +116,9 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 if (item?["node"] is not JsonObject anime || Int(anime["id"]) is not { } id)
                     continue;
                 TrackerEntry? entry = null;
-                if (item["list_status"] is JsonObject list && ParseStatus(Str(list["status"])) is { } status)
+                if (item["list_status"] is JsonObject list)
                 {
+                    var status = ParseStatus(Str(list["status"]));
                     if (status is ListStatus.Completed && Bool(list["is_rewatching"]))
                         status = ListStatus.Repeating;
                     entry = new TrackerEntry(
@@ -277,17 +280,23 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 if (status is HttpStatusCode.NotFound && notFoundIsNull)
                     return null;
                 if (!response.IsSuccessStatusCode)
-                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: false);
+                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: HttpFailure.MayPass((int)status));
 
                 var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                JsonNode? json;
                 try
                 {
-                    return string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
+                    json = string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
                 }
                 catch (JsonException)
                 {
-                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status} with a body that is not JSON.", isTransient: false);
+                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status} with a body that is not JSON.", isTransient: true);
                 }
+
+                // Only a 404 means "not there": an empty answer to a read says nothing.
+                if (method == HttpMethod.Get && json is not JsonObject)
+                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status} without the data asked for.", isTransient: true);
+                return json;
             }
         }
     }

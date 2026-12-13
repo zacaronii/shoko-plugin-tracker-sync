@@ -351,35 +351,40 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                 }
 
                 var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                JsonNode? json;
-                try
-                {
-                    json = JsonNode.Parse(text);
-                }
-                catch (JsonException)
-                {
-                    throw new TrackerException($"AniList answered HTTP {(int)status} with a body that is not JSON.", isTransient: false);
-                }
+                // Not AniList itself talking (a firewall's or a maintenance page): no reason to give up, or to clear a token.
+                if (ParseObject(text) is not { } json)
+                    throw new TrackerException($"AniList answered HTTP {(int)status} with a body that is not JSON.", isTransient: true);
 
-                var errors = json?["errors"] as JsonArray;
-                if (errors is { Count: > 0 })
+                if (json["errors"] is JsonArray { Count: > 0 } errors)
                 {
-                    var statuses = errors.Select(e => e?["status"]?.GetValue<int?>()).ToList();
-                    var messages = string.Join("; ", errors.Select(e => e?["message"]?.GetValue<string>()).Where(m => !string.IsNullOrEmpty(m)));
+                    var statuses = errors.Select(e => (e as JsonObject)?["status"] is JsonValue v && v.TryGetValue<int>(out var code) ? code : 0).ToList();
+                    var messages = string.Join("; ", errors.Select(e => (e as JsonObject)?["message"] is JsonValue v && v.TryGetValue<string>(out var message) ? message : null).Where(m => !string.IsNullOrEmpty(m)));
                     if (notFoundIsNull && statuses.Contains(404))
                         return null;
                     if (status is HttpStatusCode.Unauthorized || statuses.Contains(401) || messages.Contains("Invalid token", StringComparison.OrdinalIgnoreCase))
                         throw new TrackerAuthException("AniList refused the access token; it may have expired. Connect again.");
-                    throw new TrackerException($"AniList answered with an error: {messages}", isTransient: false);
+                    throw new TrackerException($"AniList answered with an error: {messages}", isTransient: HttpFailure.MayPass((int)status) || statuses.Any(HttpFailure.MayPass));
                 }
 
                 if (status is HttpStatusCode.Unauthorized)
                     throw new TrackerAuthException("AniList refused the access token; it may have expired. Connect again.");
                 if (!response.IsSuccessStatusCode)
-                    throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: false);
+                    throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: HttpFailure.MayPass((int)status));
 
-                return json?["data"];
+                return json["data"] as JsonObject ?? throw new TrackerException("AniList answered without data.", isTransient: true);
             }
+        }
+    }
+
+    private static JsonObject? ParseObject(string text)
+    {
+        try
+        {
+            return JsonNode.Parse(text) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
