@@ -64,6 +64,9 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
               repeat
               startedAt { year month day }
               completedAt { year month day }
+              score
+              notes
+              updatedAt
             }
           }
         }
@@ -136,6 +139,11 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                 ParseDate(e["startedAt"]),
                 ParseDate(e["completedAt"]),
                 e["id"]?.GetValue<int?>())
+            {
+                HasUserMarks = e["score"] is JsonValue score && score.TryGetValue<double>(out var points) && points > 0
+                    || e["notes"] is JsonValue notes && notes.TryGetValue<string>(out var note) && !string.IsNullOrWhiteSpace(note),
+                UpdatedAt = e["updatedAt"] is JsonValue updated && updated.TryGetValue<long>(out var seconds) && seconds > 0 ? DateTimeOffset.UnixEpoch.AddSeconds(seconds) : null,
+            }
             : null;
         var airing = media["status"]?.GetValue<string>() is "RELEASING" or "NOT_YET_RELEASED";
         return new TrackerMedia(media["id"]?.GetValue<int>() ?? mediaID, media["episodes"]?.GetValue<int?>(), entry, airing);
@@ -321,7 +329,7 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
             {
                 if (attempt >= MaxAttempts)
-                    throw new TrackerException($"AniList could not be reached: {ex.Message}", isTransient: true);
+                    throw new TrackerException($"AniList could not be reached: {ex.Message}", isTransient: true) { TrackerDown = true };
                 await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                 continue;
             }
@@ -338,48 +346,53 @@ public sealed class AnilistClient : ITrackerService, ITrackerOAuth
                     // The gate holds this and every other request back until then.
                     _gate.PauseFor(RetryAfterHeader.Read(response, _time, DefaultRetryAfter, MaxRetryAfter));
                     if (attempt >= MaxAttempts)
-                        throw new TrackerException("AniList kept answering 429 Too Many Requests.", isTransient: true);
+                        throw new TrackerException("AniList kept answering 429 Too Many Requests.", isTransient: true) { TrackerDown = true };
                     continue;
                 }
 
                 if ((int)status >= 500)
                 {
                     if (attempt >= MaxAttempts)
-                        throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: true);
+                        throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: true) { TrackerDown = true };
                     await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
                 var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                JsonNode? json;
-                try
-                {
-                    json = JsonNode.Parse(text);
-                }
-                catch (JsonException)
-                {
-                    throw new TrackerException($"AniList answered HTTP {(int)status} with a body that is not JSON.", isTransient: false);
-                }
+                // Not AniList itself talking (a firewall's or a maintenance page): no reason to give up, or to clear a token.
+                if (ParseObject(text) is not { } json)
+                    throw new TrackerException($"AniList answered HTTP {(int)status} with a body that is not JSON.", isTransient: true);
 
-                var errors = json?["errors"] as JsonArray;
-                if (errors is { Count: > 0 })
+                if (json["errors"] is JsonArray { Count: > 0 } errors)
                 {
-                    var statuses = errors.Select(e => e?["status"]?.GetValue<int?>()).ToList();
-                    var messages = string.Join("; ", errors.Select(e => e?["message"]?.GetValue<string>()).Where(m => !string.IsNullOrEmpty(m)));
+                    var statuses = errors.Select(e => (e as JsonObject)?["status"] is JsonValue v && v.TryGetValue<int>(out var code) ? code : 0).ToList();
+                    var messages = string.Join("; ", errors.Select(e => (e as JsonObject)?["message"] is JsonValue v && v.TryGetValue<string>(out var message) ? message : null).Where(m => !string.IsNullOrEmpty(m)));
                     if (notFoundIsNull && statuses.Contains(404))
                         return null;
                     if (status is HttpStatusCode.Unauthorized || statuses.Contains(401) || messages.Contains("Invalid token", StringComparison.OrdinalIgnoreCase))
                         throw new TrackerAuthException("AniList refused the access token; it may have expired. Connect again.");
-                    throw new TrackerException($"AniList answered with an error: {messages}", isTransient: false);
+                    throw new TrackerException($"AniList answered with an error: {messages}", isTransient: HttpFailure.MayPass((int)status) || statuses.Any(HttpFailure.MayPass));
                 }
 
                 if (status is HttpStatusCode.Unauthorized)
                     throw new TrackerAuthException("AniList refused the access token; it may have expired. Connect again.");
                 if (!response.IsSuccessStatusCode)
-                    throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: false);
+                    throw new TrackerException($"AniList answered HTTP {(int)status}.", isTransient: HttpFailure.MayPass((int)status));
 
-                return json?["data"];
+                return json["data"] as JsonObject ?? throw new TrackerException("AniList answered without data.", isTransient: true);
             }
+        }
+    }
+
+    private static JsonObject? ParseObject(string text)
+    {
+        try
+        {
+            return JsonNode.Parse(text) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

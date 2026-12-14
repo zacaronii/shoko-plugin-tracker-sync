@@ -276,7 +276,7 @@ public class AdapterTests
         Assert.Null(ShokoAdapter.ResolveSettings("Someone", null, config));
     }
 
-    private static IMetadataSeriesCrossReference Link(string source, string id, int ordering, (string Source, string ID)[]? crossSources = null)
+    internal static IMetadataSeriesCrossReference Link(string source, string id, int ordering, (string Source, string ID)[]? crossSources = null)
     {
         var link = new Mock<IMetadataSeriesCrossReference>();
         var parsed = MetadataSource.Parse(source);
@@ -349,6 +349,63 @@ public class RewatchDetectionTests
             // A broken file starts empty instead of failing.
             File.WriteAllText(file, "{ not json");
             Assert.False(new PluginStateStore(file, NullLogger.Instance).ObservePlay(1, 11, watched: true, playbackCount: 3));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DamagedStateFile_IsKeptUnderAnotherName()
+    {
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "state.json");
+            File.WriteAllText(file, "{ \"Jobs\": [ half a fi");
+            var log = new ListLogger();
+            var state = new PluginStateStore(file, log);
+            state.ObservePlay(1, 11, watched: true, playbackCount: 1);
+            state.Flush();
+
+            var aside = Assert.Single(Directory.GetFiles(folder.FullName), f => f != file);
+            Assert.Equal("{ \"Jobs\": [ half a fi", File.ReadAllText(aside));
+            Assert.Contains(log.Lines, l => l.StartsWith("Warning") && l.Contains(aside));
+            Assert.True(new PluginStateStore(file, NullLogger.Instance).ObservePlay(1, 11, watched: true, playbackCount: 2));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StateFileThatCannotBeOpened_IsTriedAgain_AndNeverWrittenOver(bool freeAgain)
+    {
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "state.json");
+            var first = new PluginStateStore(file, NullLogger.Instance);
+            first.ObservePlay(1, 11, watched: true, playbackCount: 1);
+            first.Flush();
+            var before = File.ReadAllText(file);
+
+            // A backup holds the file: for a moment, or the whole time.
+            PluginStateStore state;
+            using (var held = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                state = new PluginStateStore(file, NullLogger.Instance, _ => { if (freeAgain) held.Dispose(); });
+            Assert.Equal(freeAgain, state.ObservePlay(1, 11, watched: true, playbackCount: 2));
+            state.Flush();
+
+            var others = Directory.GetFiles(folder.FullName).Where(f => f != file).ToList();
+            if (freeAgain)
+                Assert.Empty(others);
+            else
+                Assert.Equal(before, File.ReadAllText(Assert.Single(others)));
         }
         finally
         {

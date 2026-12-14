@@ -277,7 +277,8 @@ public class TrackerSyncUserConfiguration : AnilistUserSettings, IUserConfigurat
     public string? MalName { get; set; }
 
     /// <summary>
-    /// Why MyAnimeList was disconnected, when the plugin did it.
+    /// Why MyAnimeList was disconnected, when the plugin did it, or why its
+    /// token cannot be refreshed.
     /// </summary>
     [Display(Name = "MyAnimeList status")]
     [Visibility(DisplayVisibility.ReadOnly)]

@@ -217,6 +217,91 @@ public class MappingTests
             folder.Delete(recursive: true);
         }
     }
+
+    private static IHttpClientFactory Answers(Func<HttpResponseMessage> answer)
+    {
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(new LambdaHandler(_ => answer())));
+        return factory.Object;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Store_DamagedCopy_IsDownloadedAgain_WhateverItsAge(bool empty)
+    {
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "mappings.json");
+            await File.WriteAllTextAsync(file, empty ? "{}" : Sample[..^20], TestContext.Current.CancellationToken);
+            var store = new MappingStore(Answers(() => FakeAnilist.Json(Sample)), () => new TrackerSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
+            Assert.NotEmpty(await store.GetAsync(10, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Store_DownloadThatStallsHalfway_IsGivenUp_AndTheOldCopyUsed()
+    {
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "mappings.json");
+            await File.WriteAllTextAsync(file, Sample, TestContext.Current.CancellationToken);
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-30));
+            var log = new ListLogger();
+            var stalled = Answers(() => new HttpResponseMessage { Content = new StreamContent(new StallingStream()) });
+            var store = new MappingStore(stalled, () => new TrackerSyncConfiguration(), file, TimeProvider.System, log) { StallLimit = TimeSpan.FromMilliseconds(50) };
+
+            var targets = await store.GetAsync(10, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+
+            Assert.NotEmpty(targets);
+            Assert.Contains(log.Lines, l => l.Contains("Downloading the AniList mappings failed"));
+            Assert.Single(Directory.GetFiles(folder.FullName));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Store_JsonThatIsNoMappingFile_DoesNotReplaceTheOldCopy()
+    {
+        var folder = Directory.CreateTempSubdirectory("tracker-sync-test");
+        try
+        {
+            var file = Path.Combine(folder.FullName, "mappings.json");
+            await File.WriteAllTextAsync(file, Sample, TestContext.Current.CancellationToken);
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-30));
+            var store = new MappingStore(Answers(() => FakeAnilist.Json("""{"message":"Down for maintenance"}""")), () => new TrackerSyncConfiguration(), file, TimeProvider.System, NullLogger.Instance);
+            Assert.NotEmpty(await store.GetAsync(10, TestContext.Current.CancellationToken));
+            Assert.Equal(Sample, await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>A connection that died without a word: some bytes, then nothing.</summary>
+    private sealed class StallingStream : MemoryStream
+    {
+        private bool _started;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_started)
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            _started = true;
+            buffer.Span[0] = (byte)'{';
+            return 1;
+        }
+    }
 }
 
 internal sealed class LambdaHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler

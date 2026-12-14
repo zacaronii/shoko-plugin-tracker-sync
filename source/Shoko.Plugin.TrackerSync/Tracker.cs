@@ -55,6 +55,19 @@ public sealed record FuzzyDate(int? Year, int? Month, int? Day)
 /// <param name="ID">The list entry's own ID, where the tracker has one (AniList); deleting the entry needs it.</param>
 public sealed record TrackerEntry(ListStatus? Status, int Progress, int Repeat, FuzzyDate StartedAt, FuzzyDate CompletedAt, int? ID = null)
 {
+    /// <summary>
+    /// Whether the entry carries something only the user puts there: a
+    /// score, notes, tags or comments. The plugin never sends those, so an
+    /// entry that has one is never deleted. Read with a single anime only.
+    /// </summary>
+    public bool HasUserMarks { get; init; }
+
+    /// <summary>
+    /// When the entry was last changed on the tracker, by anyone;
+    /// <c>null</c> when not told. Read with a single anime only.
+    /// </summary>
+    public DateTimeOffset? UpdatedAt { get; init; }
+
     /// <summary>The status and progress, for the log.</summary>
     public string Describe() => $"{(Status is { } s ? s.ToString().ToUpperInvariant() : "no status")} at {Progress}";
 }
@@ -194,6 +207,9 @@ public class TrackerException(string message, bool isTransient) : Exception(mess
 {
     /// <summary>Whether trying again later may work.</summary>
     public bool IsTransient { get; } = isTransient;
+
+    /// <summary>Whether the tracker as a whole did not answer (unreachable, server errors, rate limit), so that asking it something else now is no use either.</summary>
+    public bool TrackerDown { get; init; }
 }
 
 /// <summary>
@@ -202,6 +218,27 @@ public class TrackerException(string message, bool isTransient) : Exception(mess
 /// </summary>
 /// <param name="message">What failed.</param>
 public class TrackerAuthException(string message) : TrackerException(message, isTransient: false);
+
+/// <summary>
+/// The tracker refused the plugin's own API client (its ID or secret), or
+/// none is set. An admin has to fix that; the user's tokens are still good,
+/// so trying again later may work.
+/// </summary>
+/// <param name="message">What failed.</param>
+public sealed class TrackerClientException(string message) : TrackerException(message, isTransient: true);
+
+/// <summary>
+/// Tells answers that may pass from those that will not change.
+/// </summary>
+internal static class HttpFailure
+{
+    /// <summary>
+    /// Whether an HTTP status may pass: a server error, a timeout, a rate
+    /// limit, or a 403, which both trackers (and the firewalls in front of
+    /// them) also answer with while they are down or blocking for a while.
+    /// </summary>
+    public static bool MayPass(int status) => status is 403 or 408 or 425 or 429 or >= 500;
+}
 
 /// <summary>
 /// One user's account on one tracker, as a sync needs it.

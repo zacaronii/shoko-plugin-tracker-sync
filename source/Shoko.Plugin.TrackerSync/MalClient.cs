@@ -44,7 +44,7 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
     /// <summary>The name of the <see cref="HttpClient"/> used.</summary>
     public const string HttpClientName = "tracker-sync-mal";
 
-    internal const string MediaFields = "id,num_episodes,status,my_list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date}";
+    internal const string MediaFields = "id,num_episodes,status,my_list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,start_date,finish_date,score,tags,comments,updated_at}";
 
     private readonly Func<HttpClient> _http;
 
@@ -80,8 +80,10 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
 
         var episodes = Int(anime["num_episodes"]);
         TrackerEntry? entry = null;
-        if (anime["my_list_status"] is JsonObject list && ParseStatus(Str(list["status"])) is { } status)
+        if (anime["my_list_status"] is JsonObject list)
         {
+            // An entry with a status the plugin does not know is still an entry, with progress to keep.
+            var status = ParseStatus(Str(list["status"]));
             if (status is ListStatus.Completed && Bool(list["is_rewatching"]))
                 status = ListStatus.Repeating;
             entry = new TrackerEntry(
@@ -89,7 +91,11 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 Int(list["num_episodes_watched"]) ?? 0,
                 Int(list["num_times_rewatched"]) ?? 0,
                 ParseDate(Str(list["start_date"])),
-                ParseDate(Str(list["finish_date"])));
+                ParseDate(Str(list["finish_date"])))
+            {
+                HasUserMarks = Int(list["score"]) is > 0 || list["tags"] is JsonArray tags && tags.Any(t => !string.IsNullOrWhiteSpace(Str(t))) || !string.IsNullOrWhiteSpace(Str(list["comments"])),
+                UpdatedAt = DateTimeOffset.TryParse(Str(list["updated_at"]), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var updated) ? updated : null,
+            };
         }
 
         var airing = Str(anime["status"]) is "currently_airing" or "not_yet_aired";
@@ -114,8 +120,9 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 if (item?["node"] is not JsonObject anime || Int(anime["id"]) is not { } id)
                     continue;
                 TrackerEntry? entry = null;
-                if (item["list_status"] is JsonObject list && ParseStatus(Str(list["status"])) is { } status)
+                if (item["list_status"] is JsonObject list)
                 {
+                    var status = ParseStatus(Str(list["status"]));
                     if (status is ListStatus.Completed && Bool(list["is_rewatching"]))
                         status = ListStatus.Repeating;
                     entry = new TrackerEntry(
@@ -247,7 +254,7 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
             {
                 if (attempt >= AnilistClient.MaxAttempts)
-                    throw new TrackerException($"MyAnimeList could not be reached: {ex.Message}", isTransient: true);
+                    throw new TrackerException($"MyAnimeList could not be reached: {ex.Message}", isTransient: true) { TrackerDown = true };
                 await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                 continue;
             }
@@ -260,14 +267,14 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                     // Retry-After as seconds or as an HTTP date.
                     _gate.PauseFor(RetryAfterHeader.Read(response, _time, AnilistClient.DefaultRetryAfter, AnilistClient.MaxRetryAfter));
                     if (attempt >= AnilistClient.MaxAttempts)
-                        throw new TrackerException("MyAnimeList kept answering 429 Too Many Requests.", isTransient: true);
+                        throw new TrackerException("MyAnimeList kept answering 429 Too Many Requests.", isTransient: true) { TrackerDown = true };
                     continue;
                 }
 
                 if ((int)status >= 500)
                 {
                     if (attempt >= AnilistClient.MaxAttempts)
-                        throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: true);
+                        throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: true) { TrackerDown = true };
                     await _delay(TimeSpan.FromSeconds(5 * attempt), cancellationToken).ConfigureAwait(false);
                     continue;
                 }
@@ -277,17 +284,23 @@ public sealed class MalClient : ITrackerService, ITrackerOAuth
                 if (status is HttpStatusCode.NotFound && notFoundIsNull)
                     return null;
                 if (!response.IsSuccessStatusCode)
-                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: false);
+                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status}.", isTransient: HttpFailure.MayPass((int)status));
 
                 var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                JsonNode? json;
                 try
                 {
-                    return string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
+                    json = string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
                 }
                 catch (JsonException)
                 {
-                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status} with a body that is not JSON.", isTransient: false);
+                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status} with a body that is not JSON.", isTransient: true);
                 }
+
+                // Only a 404 means "not there": an empty answer to a read says nothing.
+                if (method == HttpMethod.Get && json is not JsonObject)
+                    throw new TrackerException($"MyAnimeList answered HTTP {(int)status} without the data asked for.", isTransient: true);
+                return json;
             }
         }
     }

@@ -28,6 +28,7 @@ public class SafetyTests
         var log = new ListLogger();
         var (anilist, anilistFake) = Make.Client();
         var (mal, malFake) = MalMake.Client(clock);
+        anilistFake.Now = malFake.Now = () => clock.Now;
         anilistFake.Media[100] = new() { Episodes = 3 };
         malFake.Media[5100] = new() { Episodes = 3 };
         var mappings = new ProviderMappings(new()
@@ -521,6 +522,84 @@ public class SafetyTests
         Assert.Null(w.Mal.Media[5100].Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddedEntry_ScoredOrAnnotatedSince_IsNeverDeleted(bool score)
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        if (score)
+            (w.Anilist.Media[100].Score, w.Mal.Media[5100].Score) = (8.5, 8);
+        else
+            (w.Anilist.Media[100].Notes, w.Mal.Media[5100].Comments) = ("with friends", "with friends");
+
+        w.Clock.Now += TimeSpan.FromMinutes(2);
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("watching", 1), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+        Assert.Empty(w.Mal.Deletes);
+        Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("has a score or notes")));
+    }
+
+    [Fact]
+    public async Task ADateChangedOnTheTrackerSince_IsLeftAlone()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        w.Anilist.Media[100].StartedAt = new FuzzyDate(2026, 1, 2);
+        w.Mal.Media[5100].StartDate = "2026-01-02";
+
+        Unwatch(w, 11);
+        await Process(w);
+
+        Assert.Equal(("CURRENT", new FuzzyDate(2026, 1, 2)), (w.Anilist.Media[100].Status, w.Anilist.Media[100].StartedAt));
+        Assert.Equal("2026-01-02", w.Mal.Media[5100].StartDate);
+    }
+
+    [Fact]
+    public async Task WatchedAgainBeforeTheUndoRan_NothingIsUndone()
+    {
+        var w = Setup(_ => { });
+        Watch(w, 11);
+        await Process(w);
+        var sends = Sends(w);
+
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        Unwatch(w, 11);
+        Watch(w, 11);
+        await Process(w);
+
+        Assert.Equal(sends, Sends(w));
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(0, w.Queue.PendingCount);
+    }
+
+    [Fact]
+    public async Task WatchedAgainByAnImport_WhileAFailedUndoWaits_NothingIsUndone()
+    {
+        var w = Setup(c => c.MalEnabled = false);
+        Watch(w, 11);
+        await Process(w);
+        for (var i = 0; i < AnilistClient.MaxAttempts; i++)
+            w.Anilist.Interjections.Enqueue(() => new HttpResponseMessage(HttpStatusCode.BadGateway));
+        Unwatch(w, 11);
+        await Process(w);
+        Assert.Equal(1, w.Queue.PendingCount);
+
+        // No event the plugin acts on tells of this one.
+        w.Shoko.Watch(11);
+        w.Clock.Now += SyncQueue.RetryDelay;
+        await Process(w);
+
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Contains(w.Log.Lines, l => l.Contains("watched again since"));
+    }
+
     [Fact]
     public async Task DryRun_LogsTheWouldUndo()
     {
@@ -543,5 +622,115 @@ public class SafetyTests
         await Process(w);
         Assert.Equal(0, Sends(w));
         Assert.Equal(2, w.Log.Lines.Count(l => l.Contains("sent nothing")));
+    }
+
+    // ---- Undo of a group ----------------------------------------------------
+
+    [Fact]
+    public async Task UnwatchingTheLastOfAGroup_KeepsTheEpisodesStillWatched()
+    {
+        var w = Setup(_ => { }, debounceSeconds: 30);
+        foreach (var episode in new[] { 11, 12, 13 })
+            Watch(w, episode);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal(("COMPLETED", 3), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("completed", 3), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+        var started = w.Anilist.Media[100].StartedAt;
+
+        foreach (var (episode, left) in new[] { (13, 2), (12, 1) })
+        {
+            Unwatch(w, episode);
+            w.Clock.Now += TimeSpan.FromMinutes(1);
+            await Process(w);
+            Assert.Equal(("CURRENT", left), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+            Assert.Equal(("watching", left), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+        }
+
+        Assert.Equal((started, true), (w.Anilist.Media[100].StartedAt, w.Anilist.Media[100].CompletedAt.IsEmpty));
+        Assert.Null(w.Mal.Media[5100].FinishDate);
+
+        // With the last one gone too, so is the entry the plugin added.
+        Unwatch(w, 11);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Null(w.Anilist.Media[100].Status);
+        Assert.Null(w.Mal.Media[5100].Status);
+        Assert.Equal(0, w.Queue.SentCount);
+    }
+
+    [Fact]
+    public async Task UnwatchingInTheMiddleOfAGroup_KeepsTheOnesBefore_OnAnEntryThatWasThere()
+    {
+        var w = Setup(_ => { }, debounceSeconds: 30);
+        w.Anilist.Media[100] = new() { Episodes = 3, Status = "PLANNING" };
+        w.Mal.Media[5100] = new() { Episodes = 3, Status = "plan_to_watch" };
+        foreach (var episode in new[] { 11, 12, 13 })
+            Watch(w, episode);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal("COMPLETED", w.Anilist.Media[100].Status);
+
+        Unwatch(w, 12);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal(("CURRENT", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("watching", 1), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+
+        // Nothing of the group is left: the entry is as it was.
+        Unwatch(w, 11);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal(("PLANNING", 0), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        Assert.Equal(("plan_to_watch", 0), (w.Mal.Media[5100].Status, w.Mal.Media[5100].Watched));
+        Assert.Empty(w.Mal.Deletes);
+    }
+
+    [Fact]
+    public async Task AGroupUndoneInPart_ThenChangedOnTheSite_IsLeftAlone()
+    {
+        var w = Setup(c => c.MalEnabled = false, debounceSeconds: 30);
+        foreach (var episode in new[] { 11, 12, 13 })
+            Watch(w, episode);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Unwatch(w, 13);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal(("CURRENT", 2), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+
+        w.Anilist.Media[100].Progress = 3;
+        Unwatch(w, 12);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal(("CURRENT", 3), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+    }
+
+    [Fact]
+    public async Task UnwatchingTheLastOfARewatchedGroup_GoesOnWithTheRewatch()
+    {
+        var w = Setup(c => { c.SyncRewatches = true; c.MalEnabled = false; }, debounceSeconds: 30);
+        async Task Group(params int[] episodes)
+        {
+            foreach (var episode in episodes)
+                Watch(w, episode);
+            w.Clock.Now += TimeSpan.FromMinutes(1);
+            await Process(w);
+            w.Clock.Now += TimeSpan.FromHours(4);
+        }
+
+        await Group(11, 12, 13);
+        await Group(11);
+        Assert.Equal(("REPEATING", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress));
+        foreach (var episode in new[] { 12, 13 })
+            Watch(w, episode);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal(("COMPLETED", 1), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Repeat));
+
+        Unwatch(w, 13);
+        w.Clock.Now += TimeSpan.FromMinutes(1);
+        await Process(w);
+        Assert.Equal(("REPEATING", 2, 0), (w.Anilist.Media[100].Status, w.Anilist.Media[100].Progress, w.Anilist.Media[100].Repeat));
     }
 }

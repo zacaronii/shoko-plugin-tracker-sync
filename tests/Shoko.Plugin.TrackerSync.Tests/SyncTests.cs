@@ -173,6 +173,23 @@ public class SyncServiceTests
     }
 
     [Fact]
+    public async Task SpecialMappedToTheLastEpisode_WatchedAlone_DoesNotCompleteTheEntry()
+    {
+        var (client, fake) = Make.Client();
+        fake.Media[100] = new() { Episodes = 13, Status = "CURRENT", Progress = 2 };
+        var mappings = new ProviderMappings(new()
+        {
+            [TrackerIDs.Anilist] = new() { [10] = [new MappingTarget(100, 1, 12, 1)] },
+            ["anilist:S"] = new() { [10] = [new MappingTarget(100, 1, 1, 13) { Scope = EpisodeScope.Special }] },
+        });
+        var special = Make.Snapshot(10, [1], 1) with { Scope = EpisodeScope.Special };
+
+        await Make.Sync(client, mappings).SyncAsync(Make.Settings(), "user", special, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("CURRENT", 2), (fake.Media[100].Status, fake.Media[100].Progress));
+    }
+
+    [Fact]
     public async Task MappedIDMissingOnAnilist()
     {
         var (client, _) = Make.Client();
@@ -221,6 +238,31 @@ public class ClientTests
         var ex = await Assert.ThrowsAsync<TrackerException>(() => client.GetMediaAsync(FakeAnilist.Token, 100, TestContext.Current.CancellationToken));
         Assert.True(ex.IsTransient);
         Assert.Equal(AnilistClient.MaxAttempts, fake.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(403, "<html>Attention Required!</html>")]
+    [InlineData(401, "<html>Attention Required!</html>")]
+    [InlineData(200, "<html>Maintenance</html>")]
+    [InlineData(200, "[]")]
+    [InlineData(200, "{}")]
+    [InlineData(403, """{"data":null,"errors":[{"message":"The AniList API has been temporarily disabled.","status":403}]}""")]
+    [InlineData(200, """{"data":null,"errors":[{"message":"Internal Server Error","status":500}]}""")]
+    public async Task AnswerThatMayPass_IsTransient_AndNoRefusedToken(int status, string body)
+    {
+        var (client, fake) = Make.Client();
+        fake.Interjections.Enqueue(() => FakeAnilist.Json(body, (HttpStatusCode)status));
+        var ex = await Assert.ThrowsAsync<TrackerException>(() => client.GetMediaAsync(FakeAnilist.Token, 100, TestContext.Current.CancellationToken));
+        Assert.True(ex.IsTransient);
+    }
+
+    [Fact]
+    public async Task ValidationError_IsFinal()
+    {
+        var (client, fake) = Make.Client();
+        fake.Interjections.Enqueue(() => FakeAnilist.Json("""{"data":null,"errors":[{"message":"validation","status":400}]}""", HttpStatusCode.BadRequest));
+        var ex = await Assert.ThrowsAsync<TrackerException>(() => client.GetMediaAsync(FakeAnilist.Token, 100, TestContext.Current.CancellationToken));
+        Assert.False(ex.IsTransient);
     }
 
     [Fact]

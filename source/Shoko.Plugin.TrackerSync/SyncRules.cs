@@ -35,11 +35,55 @@ public sealed record SeriesSnapshot(
     public IReadOnlySet<int> Rewatched { get; init; } = TriggerIsRepeat ? new HashSet<int> { TriggerEpisodeNumber } : new HashSet<int>();
 
     /// <summary>
+    /// The episodes (of <see cref="Scope"/>) this sync is for, when more than
+    /// the trigger were gathered, and when each was watched.
+    /// </summary>
+    public IReadOnlyDictionary<int, DateTimeOffset?>? Gathered { get; init; }
+
+    /// <summary>The episodes this sync is for and when each was watched: the gathered ones, else the trigger alone.</summary>
+    public IReadOnlyDictionary<int, DateTimeOffset?> Episodes => Gathered ?? new Dictionary<int, DateTimeOffset?> { [TriggerEpisodeNumber] = WatchedAt };
+
+    /// <summary>
+    /// This snapshot for some of its <see cref="Episodes"/>; the last
+    /// watched of them is the trigger.
+    /// </summary>
+    public SeriesSnapshot For(IReadOnlyCollection<int> episodes)
+    {
+        var gathered = episodes.ToDictionary(e => e, e => Episodes[e]);
+        var trigger = episodes.OrderBy(e => gathered[e] ?? DateTimeOffset.MinValue).ThenBy(e => e).Last();
+        return this with { TriggerEpisodeNumber = trigger, TriggerIsRepeat = Rewatched.Contains(trigger), WatchedAt = gathered[trigger], Gathered = gathered };
+    }
+
+    /// <summary>
     /// The MyAnimeList IDs on the AniList entries Shoko links the series to
     /// (the cross-source IDs Shoko stores with its AniList data), best first;
     /// empty when there are none.
     /// </summary>
     public IReadOnlyList<int> LinkedMalIDs { get; init; } = [];
+
+    /// <summary>
+    /// The watched episode numbers of the other scope (the specials when
+    /// <see cref="Scope"/> is regular, and the other way round), for an
+    /// entry the mapping file fills from both.
+    /// </summary>
+    public IReadOnlyCollection<int> WatchedOther { get; init; } = [];
+
+    /// <summary>
+    /// The other runs of this series on the same tracker entry, with what is
+    /// watched of each; set for the target being planned.
+    /// </summary>
+    public IReadOnlyList<RelatedRun> Related { get; init; } = [];
+
+    /// <summary>
+    /// The runs among <paramref name="mapped"/> that share an entry with
+    /// <paramref name="target"/>, for <see cref="Related"/>.
+    /// </summary>
+    /// <param name="target">The target being planned.</param>
+    /// <param name="mapped">The mapping file's targets for the series, of both scopes.</param>
+    public IReadOnlyList<RelatedRun> RelatedTo(MappingTarget target, IEnumerable<MappingTarget> mapped)
+        => [.. mapped
+            .Where(t => t.MediaID == target.MediaID && t != target)
+            .Select(t => new RelatedRun(t, t.Scope == Scope ? [.. Watched.Keys] : WatchedOther))];
 
     /// <summary>
     /// Shoko's watched state of the series in this scope, as text: changes
@@ -49,12 +93,20 @@ public sealed record SeriesSnapshot(
 }
 
 /// <summary>
+/// Another run of the same series on the same tracker entry.
+/// </summary>
+/// <param name="Target">The run.</param>
+/// <param name="Watched">The watched episode numbers of its scope.</param>
+public sealed record RelatedRun(MappingTarget Target, IReadOnlyCollection<int> Watched);
+
+/// <summary>
 /// The rules that turn what was watched in Shoko into a tracker update (AniList terms).
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
 /// <item>Progress is the run of watched regular episodes from the first one
-/// without a gap: watching 1, 2 and 4 is progress 2. Specials never count.</item>
+/// without a gap: watching 1, 2 and 4 is progress 2. Specials count only
+/// where the mapping file puts them on an entry, and then in their place.</item>
 /// <item>Progress is never lowered and scores are never sent.</item>
 /// <item>No entry or PLANNING becomes CURRENT on the first watch; PAUSED or
 /// DROPPED becomes CURRENT when progress goes up; reaching the last episode
@@ -98,7 +150,10 @@ public static class SyncRules
     /// (refined by the mapping file's episode ranges when it has them), else
     /// the mapping file's targets. When the trigger episode is given and none
     /// of Shoko's linked targets covers it (Shoko links only the first cour,
-    /// say), the mapping file's targets that cover it are merged in.
+    /// say), the mapping file's targets that cover it are merged in. A linked
+    /// entry the mapping file does not know stands in for the file's first
+    /// entry of the series only: an episode past that is never taken for an
+    /// episode of the linked entry.
     /// </summary>
     /// <param name="linkedMediaIDs">Shoko's AniList links for the series.</param>
     /// <param name="mapped">The mapping file's targets for the series' AniDB anime.</param>
@@ -115,7 +170,7 @@ public static class SyncRules
                 if (ranges.Count > 0)
                     result.AddRange(ranges);
                 else if (linkedMediaIDs.Distinct().Count() is 1)
-                    result.Add(MappingTarget.Identity(id));
+                    result.Add(Unmapped(id, mapped));
             }
 
             if (result.Count > 0)
@@ -127,6 +182,17 @@ public static class SyncRules
         }
 
         return mapped;
+    }
+
+    // Taken episode for episode, up to where the file's first entry ends (or, when the file starts further on, begins).
+    private static MappingTarget Unmapped(int id, IReadOnlyList<MappingTarget> mapped)
+    {
+        if (mapped.MinBy(t => t.SourceStart) is not { } first)
+            return MappingTarget.Identity(id);
+        if (first.SourceStart > 1)
+            return MappingTarget.Identity(id) with { SourceEnd = first.SourceStart - 1 };
+        var ends = mapped.Where(t => t.MediaID == first.MediaID).Select(t => t.SourceEnd).ToList();
+        return MappingTarget.Identity(id) with { SourceEnd = ends.Contains(null) ? null : ends.Max() };
     }
 
     /// <summary>
@@ -162,6 +228,45 @@ public static class SyncRules
     }
 
     /// <summary>
+    /// The progress for an entry, over every run of the series mapped to it:
+    /// a run that starts further on counts only once the episodes before it
+    /// are counted (see <see cref="SkipsAhead"/>), and a run already watched
+    /// is taken along when the progress reaches it.
+    /// </summary>
+    internal static int ComputeProgress(MappingTarget target, SeriesSnapshot snapshot, int trackerProgress)
+    {
+        var runs = snapshot.Related.Prepend(new RelatedRun(target, [.. snapshot.Watched.Keys])).ToList();
+        var reached = trackerProgress;
+        for (var raised = true; raised;)
+        {
+            raised = false;
+            foreach (var run in runs)
+            {
+                if (SkipsAhead(run.Target, runs.Select(r => r.Target), reached) || ComputeProgress(run.Target, run.Watched, reached) is var progress && progress <= reached)
+                    continue;
+                reached = progress;
+                raised = true;
+            }
+        }
+
+        return reached;
+    }
+
+    /// <summary>
+    /// Whether counting a run would skip episodes of the entry nobody is
+    /// known to have watched: the run starts after the next episode, and it
+    /// is a special (mapped to, say, episode 13 of 13), or the episodes
+    /// before it are regular episodes of the same series. A regular run that
+    /// starts further on with nothing of the kind before it (the entry counts
+    /// a prologue AniDB lists as a special, or an earlier AniDB anime) is
+    /// taken as it is.
+    /// </summary>
+    internal static bool SkipsAhead(MappingTarget target, IEnumerable<MappingTarget> runs, int reached)
+        => target.TargetStart > reached + 1
+            && (target.Scope is EpisodeScope.Special
+                || runs.Any(r => r.Scope is EpisodeScope.Regular && r.TargetStart < target.TargetStart && (r.SourceEnd is not { } end || r.ProgressAt(end) > reached)));
+
+    /// <summary>
     /// The update to send for one target, or <c>null</c> when AniList is
     /// already up to date or should be left alone.
     /// </summary>
@@ -187,7 +292,8 @@ public static class SyncRules
         var total = media.Episodes is > 0 ? media.Episodes : null;
         // Never past the tracker's episode count (an identity target is open-ended).
         int Clamp(int value) => total is { } t && value > t ? t : value;
-        var progress = Clamp(ComputeProgress(target, snapshot.Watched.Keys, media.Entry is { Status: not (ListStatus.Completed or ListStatus.Repeating) } counted ? counted.Progress : 0));
+        var progress = Clamp(ComputeProgress(target, snapshot, media.Entry is { Status: not (ListStatus.Completed or ListStatus.Repeating) } counted ? counted.Progress : 0));
+        bool SkipsTo(int reached) => SkipsAhead(target, snapshot.Related.Select(r => r.Target), reached);
         var triggerWatched = snapshot.Watched.ContainsKey(snapshot.TriggerEpisodeNumber);
         var firstWatched = Earliest(inTarget.Select(w => w.Value));
         var lastWatched = Latest(inTarget.Select(w => w.Value));
@@ -215,7 +321,7 @@ public static class SyncRules
             case ListStatus.Completed:
             {
                 // A rewatch starts with a real rewatch of the target's first episode.
-                if (!syncRewatches || !snapshot.TriggerIsRepeat || !triggerWatched || snapshot.TriggerEpisodeNumber != target.SourceStart)
+                if (!syncRewatches || !snapshot.Rewatched.Contains(target.SourceStart) || !snapshot.Watched.ContainsKey(target.SourceStart) || SkipsTo(0))
                     return null;
                 var rewatch = Clamp(RewatchProgress(target, snapshot, 0));
                 // Finished again at once (a one-episode anime, or the whole run rewatched in one batch).
@@ -226,7 +332,7 @@ public static class SyncRules
 
             case ListStatus.Repeating:
             {
-                if (!syncRewatches || !triggerWatched)
+                if (!syncRewatches || !triggerWatched || SkipsTo(entry.Progress))
                     return null;
                 var rewatch = Clamp(RewatchProgress(target, snapshot, entry.Progress));
                 if (rewatch <= entry.Progress)

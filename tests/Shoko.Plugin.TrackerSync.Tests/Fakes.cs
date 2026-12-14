@@ -26,7 +26,18 @@ internal sealed class FakeAnilist : HttpMessageHandler
         /// <summary>AniList's Media.status: FINISHED, RELEASING, ...</summary>
         public string MediaStatus { get; set; } = "FINISHED";
         public int EntryID { get; set; }
+        /// <summary>What only the user sets.</summary>
+        public double Score { get; set; }
+        public string? Notes { get; set; }
+        /// <summary>AniList's updatedAt, when <see cref="Now"/> is set; left out of the answer otherwise.</summary>
+        public DateTimeOffset? UpdatedAt { get; set; }
     }
+
+    /// <summary>The site's clock: a save marks the entry changed then.</summary>
+    public Func<DateTimeOffset>? Now { get; set; }
+
+    /// <summary>How many saves go through but never get an answer.</summary>
+    public int LostAnswers { get; set; }
 
     private int _nextEntryID = 9000;
 
@@ -134,6 +145,13 @@ internal sealed class FakeAnilist : HttpMessageHandler
                 anime.StartedAt = ReadDate(variables["startedAt"]);
             if (variables.ContainsKey("completedAt"))
                 anime.CompletedAt = ReadDate(variables["completedAt"]);
+            anime.UpdatedAt = Now?.Invoke();
+            if (LostAnswers > 0)
+            {
+                LostAnswers--;
+                return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            }
+
             return Json("{\"data\":{\"SaveMediaListEntry\":{\"id\":1,\"status\":\"" + anime.Status + "\",\"progress\":" + anime.Progress + ",\"repeat\":" + anime.Repeat + "}}}");
         }
 
@@ -141,7 +159,7 @@ internal sealed class FakeAnilist : HttpMessageHandler
         if (!Media.TryGetValue(mediaID, out var media))
             return Json("""{"data":{"Media":null},"errors":[{"message":"Not Found.","status":404}]}""", HttpStatusCode.NotFound);
         var entry = media.HasEntry
-            ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{{{DateJson(media.StartedAt)}}},"completedAt":{{{DateJson(media.CompletedAt)}}}}"""
+            ? $$$"""{"id":{{{(media.EntryID is 0 ? media.EntryID = ++_nextEntryID : media.EntryID)}}},"status":"{{{media.Status}}}","progress":{{{media.Progress}}},"repeat":{{{media.Repeat}}},"startedAt":{{{DateJson(media.StartedAt)}}},"completedAt":{{{DateJson(media.CompletedAt)}}},"score":{{{media.Score.ToString(System.Globalization.CultureInfo.InvariantCulture)}}},"notes":{{{(media.Notes is null ? "null" : "\"" + media.Notes + "\"")}}}{{{(media.UpdatedAt is { } updated ? ",\"updatedAt\":" + updated.ToUnixTimeSeconds() : "")}}}}"""
             : "null";
         var episodes = media.Episodes?.ToString() ?? "null";
         return Json("{\"data\":{\"Media\":{\"id\":" + mediaID + ",\"episodes\":" + episodes + ",\"status\":\"" + media.MediaStatus + "\",\"mediaListEntry\":" + entry + "}}}");

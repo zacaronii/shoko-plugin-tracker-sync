@@ -16,8 +16,9 @@ namespace Shoko.Plugin.TrackerSync;
 /// undos that must stick, and the furthest each tracker entry was sent (so
 /// "Sync my history" never sends anything twice). Changes are kept in memory and written with
 /// <see cref="Flush"/>, through a temporary file that replaces the old one,
-/// so a crash mid-write never leaves a broken file. A missing or unreadable
-/// file starts empty. Never throws.
+/// so a crash mid-write never leaves a broken file. A missing file starts
+/// empty; so does one that cannot be read, which is kept under another name
+/// first and never written over. Never throws.
 /// </summary>
 public sealed class PluginStateStore
 {
@@ -36,13 +37,20 @@ public sealed class PluginStateStore
 
     private bool _dirty;
 
+    // The file could not be read nor moved aside: nothing is written over it.
+    private bool _unread;
+
+    private readonly Action<TimeSpan> _wait;
+
     /// <summary>
     /// Opens the store.
     /// </summary>
     /// <param name="file">The file; <c>null</c> keeps everything in memory only.</param>
     /// <param name="logger">The logger.</param>
-    public PluginStateStore(string? file, ILogger logger)
+    /// <param name="wait">Waits before a file that cannot be opened is tried again; <see cref="Thread.Sleep(TimeSpan)"/> unless a test swaps it.</param>
+    public PluginStateStore(string? file, ILogger logger, Action<TimeSpan>? wait = null)
     {
+        _wait = wait ?? Thread.Sleep;
         _file = file;
         _logger = logger;
         _state = Read();
@@ -185,6 +193,33 @@ public sealed class PluginStateStore
             return _state.Sent.TryGetValue($"{userID}:{tracker}:{mediaID}", out var record) ? (record.Status, record.Progress) : null;
     }
 
+    // ---- Rewatches counted ------------------------------------------------
+
+    /// <summary>
+    /// Records that a rewatch is about to be counted on a tracker entry, so
+    /// trying again after a lost answer does not count it twice.
+    /// </summary>
+    /// <param name="userID">The Shoko user.</param>
+    /// <param name="tracker">The tracker.</param>
+    /// <param name="mediaID">The tracker's anime ID.</param>
+    /// <param name="watchedAt">When the rewatch of the entry's first episode was watched; tells one rewatch from the next.</param>
+    /// <param name="count">The rewatch count sent.</param>
+    public void RecordRewatch(int userID, string tracker, int mediaID, DateTimeOffset watchedAt, int count)
+    {
+        lock (_lock)
+        {
+            _state.Rewatches[$"{userID}:{tracker}:{mediaID}"] = new RewatchRecord { WatchedAt = watchedAt, Count = count };
+            _dirty = true;
+        }
+    }
+
+    /// <summary>The rewatch count sent for that same rewatch; <c>null</c> when none was.</summary>
+    public int? CountedRewatch(int userID, string tracker, int mediaID, DateTimeOffset watchedAt)
+    {
+        lock (_lock)
+            return _state.Rewatches.TryGetValue($"{userID}:{tracker}:{mediaID}", out var record) && record.WatchedAt == watchedAt ? record.Count : null;
+    }
+
     // ---- Missed (no matching entry) -----------------------------------------
 
     /// <summary>How long a series with no matching entry is checked again before it is given up.</summary>
@@ -196,7 +231,8 @@ public sealed class PluginStateStore
     /// <summary>
     /// Records that a watch found no entry on a tracker (the mapping file and
     /// Shoko had none), so it can be tried again once the mapping file has
-    /// one. A later miss of the same series keeps the first time it missed.
+    /// one. Later misses of the same series are added, since its episodes may
+    /// belong to different entries, and keep the first time it missed.
     /// </summary>
     public void RecordMissed(int userID, string tracker, int seriesID, int slot, int episodeID, DateTimeOffset eventAt, DateTimeOffset now)
     {
@@ -204,28 +240,50 @@ public sealed class PluginStateStore
         {
             var key = MissedKey(userID, tracker, seriesID, slot);
             var old = _state.Missed.GetValueOrDefault(key);
+            var episodes = old?.Episodes() ?? [];
+            episodes[episodeID] = eventAt;
             _state.Missed[key] = new MissedRecord
             {
                 UserID = userID,
                 Tracker = tracker,
                 SeriesID = seriesID,
                 Slot = slot,
-                EpisodeID = episodeID,
-                EventAt = eventAt,
                 Since = old?.Since ?? now,
                 LastChecked = now,
-            };
+            }.With(episodes);
             _dirty = true;
         }
     }
 
+    /// <summary>The episodes of a series that found no entry on a tracker, and when each was watched.</summary>
+    public IReadOnlyDictionary<int, DateTimeOffset> MissedEpisodes(int userID, string tracker, int seriesID, int slot)
+    {
+        lock (_lock)
+            return _state.Missed.GetValueOrDefault(MissedKey(userID, tracker, seriesID, slot))?.Episodes() ?? [];
+    }
+
     /// <summary>Forgets a miss: the series found its entry, or will not be synced.</summary>
-    public void ClearMissed(int userID, string tracker, int seriesID, int slot)
+    /// <param name="userID">The Shoko user.</param>
+    /// <param name="tracker">The tracker.</param>
+    /// <param name="seriesID">The Shoko series.</param>
+    /// <param name="slot">Regular episodes or specials.</param>
+    /// <param name="except">The episodes that still have no entry and stay; <c>null</c> for none.</param>
+    public void ClearMissed(int userID, string tracker, int seriesID, int slot, IReadOnlySet<int>? except = null)
     {
         lock (_lock)
         {
-            if (_state.Missed.Remove(MissedKey(userID, tracker, seriesID, slot)))
-                _dirty = true;
+            var key = MissedKey(userID, tracker, seriesID, slot);
+            if (!_state.Missed.TryGetValue(key, out var record))
+                return;
+            var episodes = record.Episodes();
+            var left = episodes.Where(e => except?.Contains(e.Key) is true).ToDictionary();
+            if (left.Count == episodes.Count)
+                return;
+            if (left.Count is 0)
+                _state.Missed.Remove(key);
+            else
+                record.With(left);
+            _dirty = true;
         }
     }
 
@@ -285,6 +343,13 @@ public sealed class PluginStateStore
             _dirty = false;
             if (_file is null)
                 return;
+            if (_unread && !SetAside())
+            {
+                _dirty = true;
+                return;
+            }
+
+            _unread = false;
             json = JsonSerializer.Serialize(_state, JsonOptions);
         }
 
@@ -306,17 +371,59 @@ public sealed class PluginStateStore
             return new StateFile();
         try
         {
-            var state = JsonSerializer.Deserialize<StateFile>(File.ReadAllText(_file), JsonOptions) ?? new StateFile();
+            var state = JsonSerializer.Deserialize<StateFile>(ReadText(_file), JsonOptions) ?? new StateFile();
             state.Plays ??= [];
             state.Jobs ??= [];
             state.Undone ??= [];
             state.Sent ??= [];
+            state.Missed ??= [];
+            state.Rewatches ??= [];
             return state;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Unable to read the Tracker Sync state from {File}; starting empty.", _file);
+            _unread = !SetAside();
+            if (_unread)
+                _logger.LogWarning("{File} could not be moved aside either; it is left as it is, and the Tracker Sync state is kept in memory only until it can be.", _file);
             return new StateFile();
+        }
+    }
+
+    // A file held by something else for a moment (a backup) is tried again.
+    private string ReadText(string file)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return File.ReadAllText(file);
+            }
+            catch (Exception ex) when (attempt < 3 && ex is IOException or UnauthorizedAccessException)
+            {
+                _wait(TimeSpan.FromSeconds(1));
+            }
+        }
+    }
+
+    /// <summary>Keeps the unreadable file under another name, so a new one can be written.</summary>
+    private bool SetAside()
+    {
+        var aside = $"{_file}.unreadable-{DateTime.UtcNow:yyyyMMddHHmmssfff}";
+        try
+        {
+            if (File.Exists(_file))
+            {
+                File.Move(_file, aside);
+                _logger.LogWarning("The unreadable Tracker Sync state was kept as {File}.", aside);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Unable to move {File} aside.", _file);
+            return false;
         }
     }
 
@@ -334,6 +441,16 @@ public sealed class PluginStateStore
         public Dictionary<string, SentRecord> Sent { get; set; } = [];
 
         public Dictionary<string, MissedRecord> Missed { get; set; } = [];
+
+        public Dictionary<string, RewatchRecord> Rewatches { get; set; } = [];
+    }
+
+    /// <summary>The last rewatch counted on one tracker entry of a user.</summary>
+    internal sealed class RewatchRecord
+    {
+        public DateTimeOffset WatchedAt { get; set; }
+
+        public int Count { get; set; }
     }
 
     /// <summary>A watch that found no entry on a tracker, tried again until it does.</summary>
@@ -357,11 +474,25 @@ public sealed class PluginStateStore
         /// <summary>When that watch happened, so a retry keeps the time.</summary>
         public DateTimeOffset EventAt { get; set; }
 
+        /// <summary>The other episodes that missed, and when each was watched; <c>null</c> for none.</summary>
+        public Dictionary<int, DateTimeOffset>? Earlier { get; set; }
+
         /// <summary>When the series first missed.</summary>
         public DateTimeOffset Since { get; set; }
 
         /// <summary>When it was last tried.</summary>
         public DateTimeOffset LastChecked { get; set; }
+
+        /// <summary>Every episode that missed, and when each was watched.</summary>
+        internal Dictionary<int, DateTimeOffset> Episodes() => new(Earlier ?? []) { [EpisodeID] = EventAt };
+
+        internal MissedRecord With(Dictionary<int, DateTimeOffset> episodes)
+        {
+            var latest = episodes.OrderBy(e => e.Value).ThenBy(e => e.Key).Last();
+            (EpisodeID, EventAt) = (latest.Key, latest.Value);
+            Earlier = episodes.Count > 1 ? episodes.Where(e => e.Key != latest.Key).ToDictionary() : null;
+            return this;
+        }
     }
 
     /// <summary>The furthest the plugin sent to one tracker entry of a user.</summary>
@@ -430,6 +561,27 @@ public sealed class SavedJob
 
     /// <summary>Whether it is another try of a watch that found no entry.</summary>
     public bool Recheck { get; set; }
+
+    /// <summary>The other episodes waiting with <see cref="EpisodeID"/>; <c>null</c> for none.</summary>
+    public List<SavedEpisode>? Earlier { get; set; }
+
+    /// <summary>Whether something of it still has to go to a tracker.</summary>
+    public bool IsFor(string tracker) => Trackers is null || Trackers.Contains(tracker) || Earlier?.Any(e => e.Trackers is null || e.Trackers.Contains(tracker)) is true;
+}
+
+/// <summary>
+/// An episode waiting in a <see cref="SavedJob"/> beside its latest one.
+/// </summary>
+public sealed class SavedEpisode
+{
+    /// <summary>The Shoko episode.</summary>
+    public int EpisodeID { get; set; }
+
+    /// <summary>When it was watched.</summary>
+    public DateTimeOffset EventAt { get; set; }
+
+    /// <summary>The trackers still to sync; <c>null</c> for all.</summary>
+    public List<string>? Trackers { get; set; }
 }
 
 /// <summary>
